@@ -168,17 +168,38 @@ $outputFormatPrompt"""
       case CriterionType.Rubric =>
         return parseRubricResult(criterion, c, reasoning, Option(response).getOrElse(""))
       case _ =>
-        val score = c.downField("score").as[Double].getOrElse(0.0)
-        val passed = criterion.passThreshold match
-          case Some(threshold) => score >= threshold
-          case None => score >= 1.0
-        (passed, score)
+        return parseScoredResult(criterion, c, reasoning, Option(response).getOrElse(""))
     CriterionResult(
       criterion = criterion,
       passed = passed,
       reasoning = reasoning,
       score = score
     )
+
+  /**
+   * Scored `passed` is `score >= passThreshold` when set, otherwise `score >= 1.0` (a perfect
+   * score). The score must be a finite number in [0, 1].
+   */
+  private def parseScoredResult(
+      criterion: EvalCriterion,
+      c: HCursor,
+      reasoning: String,
+      response: String
+  ): CriterionResult =
+    // circe decodes a JSON null as NaN.
+    c.downField("score").as[Double].toOption.filter(s => s.isFinite && s >= 0.0 && s <= 1.0) match
+      case None =>
+        val detail = if !Text.isBlank(reasoning) then reasoning else response.take(200)
+        CriterionResult(
+          criterion = criterion,
+          passed = false,
+          reasoning =
+            s"Invalid judge response: score missing or not a finite number in [0, 1]. $detail".trim,
+          score = 0.0
+        )
+      case Some(s) =>
+        val passed = s >= criterion.passThreshold.getOrElse(1.0)
+        CriterionResult(criterion = criterion, passed = passed, reasoning = reasoning, score = s)
 
   /**
    * Rubric `passed` is `score >= passThreshold`. The judge's own `passed` is read only when a tool

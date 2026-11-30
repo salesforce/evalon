@@ -119,7 +119,7 @@ class EvaluatedAgentTest extends AnyFunSuite with BeforeAndAfterAll:
     val runner = testKit.createTestProbe[ScenarioRunner.Command]()
     val agent = ControlledAgent()
     val actor =
-      testKit.spawn(EvaluatedAgent(agent, runner.ref, "assistant", Set("assist"), "assistant"))
+      testKit.spawn(EvaluatedAgent(agent, runner.ref, "assistant", "assist"))
     val trace = Some("trace".asJson)
     val tool = ToolInteraction(
       ToolCall("lookup", Map.empty),

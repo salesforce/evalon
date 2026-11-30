@@ -218,7 +218,7 @@ class EvaluatorTest extends AnyFunSuite:
   }
 
   test("scored criterion without passThreshold passes on a perfect score") {
-    val llm: Llm = (_, _) =>
+    val llm: Llm = TestLlm: (_, _) =>
       CompletableFuture.completedFuture("""{"score": 1.0, "reasoning": "perfect"}""")
     val scenario = Scenario(
       name = "no-threshold",
@@ -238,6 +238,45 @@ class EvaluatorTest extends AnyFunSuite:
     assert(result.criterionResults.head.passed)
     assert(result.criterionResults.head.score == 1.0)
     assert(result.overallPassed)
+  }
+
+  private def scoredCriterion(passThreshold: Option[Double] = None): EvalCriterion =
+    EvalCriterion(
+      name = "quality",
+      description = "quality",
+      criterionType = CriterionType.Scored,
+      requireToolCall = false,
+      passThreshold = passThreshold
+    )
+
+  test("scored criterion without passThreshold fails below a perfect score") {
+    val almost = judgeOnce(scoredCriterion(), """{"score":0.99,"reasoning":"ok"}""")._1
+    assert(!almost.passed)
+    assert(almost.score == 0.99)
+    val zero = judgeOnce(scoredCriterion(), """{"score":0.0,"reasoning":"bad"}""")._1
+    assert(!zero.passed)
+    assert(zero.score == 0.0)
+  }
+
+  test("scored criterion rejects an invalid score") {
+    val replies = List(
+      """{"reasoning":"r"}""",
+      """{"score":null,"reasoning":"r"}""",
+      """{"score":"high","reasoning":"r"}""",
+      """{"score":1e400,"reasoning":"r"}""",
+      """{"score":-1e400,"reasoning":"r"}""",
+      """{"score":1.1,"reasoning":"r"}""",
+      """{"score":-0.1,"reasoning":"r"}"""
+    )
+    replies.foreach { reply =>
+      val r = judgeOnce(scoredCriterion(Some(0.0)), reply)._1
+      assert(!r.passed, reply)
+      assert(r.score == 0.0, reply)
+      assert(
+        r.reasoning == "Invalid judge response: score missing or not a finite number in [0, 1]. r",
+        reply
+      )
+    }
   }
 
   private val rubricLadder =
