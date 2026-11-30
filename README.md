@@ -91,9 +91,9 @@ sbt 'set ThisBuild / version := "0.1.0-LOCAL-SNAPSHOT"' publishLocal
 
 ### Concepts
 
-- **Participants** — `simulated` (LLM-driven), `evaluated` (agent under test), or `custom` (user code). Simulated participants may set `template` to replace the default role-play prompt (the `[END]` instruction is always appended).
-- **Conversations** — named channels between participants, with an optional initiator
-- **Observations** — allow a participant to observe messages in conversations it's not directly part of (currently only `EvaluatedAgent` reacts to observed events; `SimulatedParticipant` ignores them — support will be added when a scenario needs it)
+- **Participants** — `simulated` (LLM-driven), `evaluated` (agent under test; a scenario has exactly one, in exactly one conversation, and may observe others), or `custom` (user code). Simulated participants may set `template` to replace the default role-play prompt (the list of their conversations and the tool instructions are always appended).
+- **Conversations** — channels between declared participants, each with a unique name (not shared with an event source either), and an optional initiator, who must be one of them
+- **Observations** — allow a participant to observe messages in conversations it's not directly part of, or the events an event source emits. The observer and every name under `observes` must exist, or the scenario doesn't load (currently only `EvaluatedAgent` reacts to observed events; `SimulatedParticipant` ignores them — support will be added when a scenario needs it)
 - **Event sources** — actors that observe all simulation traffic and emit derived events (⚠️ experimental: `custom` source type is not wired up, dedup of repeated emissions is not handled, and no shipped scenario exercises this path yet)
 - **Transcript** — immutable ordered log of all messages, tool calls, tool results, and events. Each message may include an optional JSON `trace` (how that reply was generated)
 
@@ -150,13 +150,25 @@ Evalon retries 429/5xx responses with exponential backoff (3 retries, 1s base). 
 ### Simulation flow
 
 1. ScenarioRunner spawns all participant and event source actors
-2. Conversations with an `initiated_by` participant kick off; that participant receives a start message
-3. Participants are self-driven: when a message arrives and the actor is idle, it generates a response asynchronously. Messages arriving during generation are accumulated and processed afterward
+2. Conversations with an `initiated_by` participant kick off: the runner sends that participant a kickoff (a `Kickoff` command, not a message, so no participant can fake one). An evaluated agent sees it as a `system` turn saying the conversation is starting
+3. Participants are self-driven. A simulated participant takes a turn whenever something from another participant is newer than its last prompt. It sees all its conversations in one timeline, tagged `[sender in conversation]` with new lines marked, and acts only through tool calls: `send_message(conversation, text)`, any number of times and to any of its conversations, and `end_conversation()`. No tool call means silence; text outside tool calls is never posted. A conversation with an `initiated_by` is offered to others only once its initiator has spoken. An invalid call (unknown conversation, empty text, unknown tool) is retried once, then fails the run. Messages arriving during generation join the timeline and get another turn afterward
 4. Messages are recorded in the transcript and delivered to direct participants (those in the conversation's `between` list)
 5. Observer notifications deliver new messages as events (`ReceiveEvents`) to observing participants
 6. Event sources receive all traffic and may emit additional events
-7. Simulation ends when any participant signals `[END]` or `max_turns` is reached
+7. Simulation ends when any participant ends the conversation (`end_conversation`, or `[END]` from an evaluated agent), `max_turns` is reached, or the run goes idle: every participant and event source has handled everything sent to it and nothing is in progress. On the first idle the evaluated agent gets an `all_waiting` system event; if the run is idle again with nothing new posted, it ends. The result's `getStopReason` says which (`End`, `MaxTurns`, `Idle`). Each actor reports idle when it starts, and one that has never reported counts as busy, so an event source that can emit without being sent anything (e.g. on a timer) must never report idle, not even at start; such runs end only by `[END]`, `max_turns` or the simulation timeout
 8. The evaluator scores the transcript with **one LLM call per criterion**, then combines weighted scores
+
+### Plugging in an LLM
+
+`Llm` has one method, `complete(LlmRequest): CompletionStage<LlmResponse>`. A request carries a system prompt, roled messages and the tools the model may call (`LlmTool`: name, description, JSON Schema). A response carries the model's text and its tool calls (`LlmToolCall`: name, arguments as JSON). The judge and event sources send no tools and read only the text; simulated participants always send tools and act only through the calls, so your client must support tool calls. Fail the stage when the model didn't finish its reply (cut off at its output or context limit, or refused): returned as a short reply, a participant reads it as silence. `AnthropicClient` does both. For a synchronous Java client:
+
+```java
+Llm llm = Llm.blocking(request -> {
+  // request.getSystem(), request.getMessages(), request.getTools() (getInputSchemaJson())
+  // ... call your model ...
+  return LlmResponse.of(text, List.of(LlmToolCall.of(name, argumentsJson)));
+});
+```
 
 ### Scenario YAML format
 
@@ -212,6 +224,7 @@ max_turns: 10
 # eval_prompt_template: |
 #   You are judging only whether the agent used the right tools.
 
+# Required: at least one criterion, each with a description.
 eval_criteria:
   - name: lookup_flight_status
     description: "Agent looked up the customer's current flight status"
@@ -246,7 +259,7 @@ Judge JSON is per criterion: binary returns `{passed, reasoning}`; scored and ru
 
 A rubric's levels are written in its `description`, each with a name and a score. Scores can use any scale, such as 0 to 1 or 1 to 5, as long as `pass_threshold` uses the same one. The judge picks exactly one level and returns that level's score as written. Only if the levels have no scores does the judge choose a score from 0 to 1 itself, so set `pass_threshold` on that scale. For a rubric:
 
-- A rubric without a `description` fails after evaluation with the reason `Rubric criterion has no description with its levels.`
+- A criterion of any type with a missing or blank `description` is rejected before the run: loading fails, and so does `EvalonRunner.run` for a scenario built in code. Only a direct `Evaluator` call still judges a rubric like that, which fails with the reason `Rubric criterion has no description with its levels.`
 - A rubric without `pass_threshold` fails after evaluation with a reason starting `Rubric criterion has no passThreshold`, unless it already failed for a missing tool call.
 - With `require_tool_call: true`, the judge must also return `passed: true`. Without it the criterion fails whatever the score and threshold.
 - The score must be a number. Anything else fails the criterion with score 0 and a reason starting `Invalid judge response`, unless it already failed for a missing tool call.

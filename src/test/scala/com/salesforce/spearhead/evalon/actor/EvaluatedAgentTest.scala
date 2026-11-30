@@ -19,10 +19,11 @@ package com.salesforce.spearhead.evalon.actor
 
 import java.util.concurrent.{LinkedBlockingQueue, TimeUnit}
 
+import scala.concurrent.duration.*
 import scala.concurrent.{Future, Promise}
 
 import io.circe.syntax.*
-import org.apache.pekko.actor.testkit.typed.scaladsl.ActorTestKit
+import org.apache.pekko.actor.testkit.typed.scaladsl.{ActorTestKit, FishingOutcomes, TestProbe}
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -52,6 +53,13 @@ class EvaluatedAgentTest extends AnyFunSuite with BeforeAndAfterAll:
       assert(call != null, "expected another agent step")
       call
 
+  /** The next response the actor sends the runner, skipping its idle reports. */
+  private def expectResponse(runner: TestProbe[ScenarioRunner.Command]) =
+    runner.fishForMessagePF(5.seconds) {
+      case _: ScenarioRunner.Idle => FishingOutcomes.continueAndIgnore
+      case _: ScenarioRunner.ParticipantResponse => FishingOutcomes.complete
+    }
+
   private def observed(conversation: String, sender: String, content: String): Event =
     Event(
       "conversation_message",
@@ -65,7 +73,7 @@ class EvaluatedAgentTest extends AnyFunSuite with BeforeAndAfterAll:
   test("an observed message arriving mid-step triggers another step") {
     val runner = testKit.createTestProbe[ScenarioRunner.Command]()
     val agent = ControlledAgent()
-    val actor = testKit.spawn(EvaluatedAgent(agent, runner.ref, "agent", Set("assist")))
+    val actor = testKit.spawn(EvaluatedAgent(agent, runner.ref, "agent", "assist"))
 
     actor ! Participant.ReceiveEvents(List(observed("chat", "end_user", "I want to cancel")))
     val first = agent.nextCall()
@@ -73,7 +81,7 @@ class EvaluatedAgentTest extends AnyFunSuite with BeforeAndAfterAll:
     // Arrives while the first step is still in flight.
     actor ! Participant.ReceiveEvents(List(observed("chat", "end_user", "Full refund please")))
     first.reply.success(Action.send("agent", "Look up the booking"))
-    runner.expectMessageType[ScenarioRunner.ParticipantResponse]
+    expectResponse(runner)
 
     val second = agent.nextCall()
     assert(second.respondIn == "assist")
@@ -83,14 +91,14 @@ class EvaluatedAgentTest extends AnyFunSuite with BeforeAndAfterAll:
     })
 
     second.reply.success(Action.send("agent", ""))
-    runner.expectMessageType[ScenarioRunner.ParticipantResponse]
+    expectResponse(runner)
     assert(agent.calls.poll(200, TimeUnit.MILLISECONDS) == null, "no further steps expected")
   }
 
   test("several observed messages mid-step coalesce into a single follow-up step") {
     val runner = testKit.createTestProbe[ScenarioRunner.Command]()
     val agent = ControlledAgent()
-    val actor = testKit.spawn(EvaluatedAgent(agent, runner.ref, "agent", Set("assist")))
+    val actor = testKit.spawn(EvaluatedAgent(agent, runner.ref, "agent", "assist"))
 
     actor ! Participant.ReceiveEvents(List(observed("chat", "end_user", "hi")))
     val first = agent.nextCall()
@@ -98,11 +106,66 @@ class EvaluatedAgentTest extends AnyFunSuite with BeforeAndAfterAll:
     actor ! Participant.ReceiveEvents(List(observed("chat", "representative", "one moment")))
     actor ! Participant.ReceiveEvents(List(observed("chat", "end_user", "thanks")))
     first.reply.success(Action.send("agent", ""))
-    runner.expectMessageType[ScenarioRunner.ParticipantResponse]
+    expectResponse(runner)
 
     val second = agent.nextCall()
     assert(second.history.count(_.isInstanceOf[HistoryEntry.Turn]) == 3)
     second.reply.success(Action.send("agent", ""))
-    runner.expectMessageType[ScenarioRunner.ParticipantResponse]
+    expectResponse(runner)
     assert(agent.calls.poll(200, TimeUnit.MILLISECONDS) == null, "no further steps expected")
+  }
+
+  test("outgoing sender matches participant identity while preserving trace and tool history") {
+    val runner = testKit.createTestProbe[ScenarioRunner.Command]()
+    val agent = ControlledAgent()
+    val actor =
+      testKit.spawn(EvaluatedAgent(agent, runner.ref, "assistant", Set("assist"), "assistant"))
+    val trace = Some("trace".asJson)
+    val tool = ToolInteraction(
+      ToolCall("lookup", Map.empty),
+      ToolResult("lookup", Map.empty, "found".asJson)
+    )
+
+    actor ! Participant.ReceiveMessage(Message("user", "hello"), "assist")
+    agent.nextCall().reply.success(Action.send("remote-bot", "answer", List(tool), trace))
+    val response = expectResponse(runner).last
+    assert(
+      response == ScenarioRunner.ParticipantResponse(
+        "assistant",
+        "assist",
+        Action.send("assistant", "answer", List(tool), trace)
+      )
+    )
+
+    actor ! Participant.ReceiveMessage(Message("user", "continue"), "assist")
+    val next = agent.nextCall()
+    assert(
+      next.history == List(
+        HistoryEntry.Turn("assist", "user", "hello", None),
+        HistoryEntry.ToolUse("assist", tool),
+        HistoryEntry.Turn("assist", "assistant", "answer", trace),
+        HistoryEntry.Turn("assist", "user", "continue", None)
+      )
+    )
+    next.reply.success(Action.End)
+    assert(
+      expectResponse(runner).last == ScenarioRunner.ParticipantResponse(
+        "assistant",
+        "assist",
+        Action.End
+      )
+    )
+  }
+
+  test("a kickoff reaches the agent as the system's opening turn") {
+    val runner = testKit.createTestProbe[ScenarioRunner.Command]()
+    val agent = ControlledAgent()
+    val actor = testKit.spawn(EvaluatedAgent(agent, runner.ref, "agent", "chat"))
+
+    actor ! Participant.Kickoff("chat")
+    val step = agent.nextCall()
+    assert(step.respondIn == "chat")
+    assert(
+      step.history == List(HistoryEntry.Turn("chat", "system", Participant.KickoffMessage.content))
+    )
   }
