@@ -91,7 +91,7 @@ sbt 'set ThisBuild / version := "0.1.0-LOCAL-SNAPSHOT"' publishLocal
 
 ### Concepts
 
-- **Participants** — `simulated` (LLM-driven), `evaluated` (agent under test; a scenario has exactly one, in exactly one conversation, and may observe others), or `custom` (user code). Simulated participants may set `template` to replace the default role-play prompt (the list of their conversations and the tool instructions are always appended). On the evaluated participant, `template` is the system prompt of the built-in `ClaudeAgent` that `sbt run` uses, which otherwise gets a generic customer-support prompt; a remote agent (`endpoint`) or an agent passed to `EvalonRunner` ignores it.
+- **Participants** — `simulated` (LLM-driven), `evaluated` (agent under test; a scenario has exactly one, in exactly one conversation, and may observe others), or `custom` (user code). Simulated participants may set `template` to replace the default role-play prompt (the list of their conversations and the tool instructions are always appended). On the evaluated participant, `template` is the whole system prompt of the built-in `ClaudeAgent` that `sbt run` uses, which otherwise gets a generic customer-support prompt. It can't be combined with `endpoint` yet ([#48](https://github.com/salesforce/evalon/issues/48)), an agent passed to `EvalonRunner` ignores it, and the evaluated participant's `persona` and `goal` aren't read yet ([#47](https://github.com/salesforce/evalon/issues/47)). The prompt needn't say how to stay silent: when a step was woken only by observed traffic or events, not by a message to the agent, `ClaudeAgent` itself tells the model it may reply `[NO_ACTION]`.
 - **Conversations** — channels between declared participants, each with a unique name (not shared with an event source either), and an optional initiator, who must be one of them
 - **Observations** — allow a participant to observe messages in conversations it's not directly part of, or the events an event source emits. The observer and every name under `observes` must exist, or the scenario doesn't load (currently only `EvaluatedAgent` reacts to observed events; `SimulatedParticipant` ignores them — support will be added when a scenario needs it)
 - **Event sources** — actors that observe all simulation traffic and emit derived events (⚠️ experimental: `custom` source type is not wired up, dedup of repeated emissions is not handled, and no shipped scenario exercises this path yet)
@@ -191,7 +191,7 @@ participants:
     # examples/remote_agent_python/server.py). Without this, evaluation uses ClaudeAgent.
     # endpoint: http://localhost:8080
     # Optional: the ClaudeAgent system prompt, e.g. for an agent that coaches a representative
-    # instead of talking to the customer. Ignored with `endpoint`.
+    # instead of talking to the customer. Not allowed with `endpoint` yet.
     # template: |
     #   You are an AI assistant helping a support representative in real time.
 

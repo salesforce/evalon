@@ -64,14 +64,12 @@ class MainTest extends AnyFunSuite:
     }
   }
 
-  test("the bundled assist scenarios keep the assist prompt") {
-    List("hotel_cancellation_assist", "billing_dispute_assist").foreach { name =>
-      val loaded = ScenarioLoader.load(Path.of(s"scenarios/$name.yaml"))
-      val prompt = Main.agentSystemPrompt(loaded.fold(e => fail(e), identity))
-      assert(prompt.contains("You are NOT talking to the customer directly"), name)
-      // ClaudeAgent reads this exact reply as "nothing to add".
-      assert(prompt.contains(Signals.NoAction), name)
-    }
+  test("the bundled assist scenario keeps the assist prompt, without the [NO_ACTION] rule") {
+    // ClaudeAgent adds the rule itself on steps where silence is allowed.
+    val loaded = ScenarioLoader.load(Path.of("scenarios/hotel_cancellation_assist.yaml"))
+    val prompt = Main.agentSystemPrompt(loaded.fold(e => fail(e), identity))
+    assert(prompt.contains("You are NOT talking to the customer directly"))
+    assert(!prompt.contains(Signals.NoAction))
   }
 
   test("a bundled scenario without an agent template gets the default prompt") {

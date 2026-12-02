@@ -43,9 +43,10 @@ Use the available tools to help resolve the customer's issue. Always confirm imp
    * Remote agents and `EvalonRunner` callers bring their own agent, so this applies only here.
    */
   def agentSystemPrompt(scenario: Scenario): String =
-    scenario.participants.values
-      .collectFirst { case p if p.participantType == ParticipantType.Evaluated => p.template }
-      .flatten
+    ScenarioLoader
+      .evaluated(scenario)
+      .toOption
+      .flatMap(agent => scenario.participants(agent.name).template)
       .filterNot(Text.isBlank)
       .map(_.trim)
       .getOrElse(DefaultAgentSystemPrompt)

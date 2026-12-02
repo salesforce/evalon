@@ -47,9 +47,13 @@ object EvaluatedAgent:
    * Pending work accumulated while a step is in flight.
    *
    * Conversations that need a reply are tracked as a set (de-duplicated). Events are accumulated as
-   * a flat list — original batching is incidental and not preserved.
+   * a flat list — original batching is incidental and not preserved. `addressed` records whether
+   * any of it was said to the agent in its own conversation: an observed message also queues a step
+   * there, so the set alone can't tell.
    */
-  private case class Pending(conversations: Set[String], events: List[Event])
+  private case class Pending(conversations: Set[String], events: List[Event], addressed: Boolean)
+
+  private val NothingPending = Pending(Set.empty, Nil, addressed = false)
 
   private type Delivery = Participant.ReceiveMessage | Participant.Kickoff
 
@@ -96,7 +100,8 @@ object EvaluatedAgent:
         newHistory,
         events = Nil,
         respondIn = conversation,
-        Pending(Set.empty, Nil),
+        addressed = conversation == ownConversation,
+        NothingPending,
         ctx
       )
 
@@ -111,7 +116,8 @@ object EvaluatedAgent:
         newHistory,
         events = systemEvents,
         respondIn = ownConversation,
-        Pending(Set.empty, Nil),
+        addressed = false,
+        NothingPending,
         ctx
       )
 
@@ -168,7 +174,10 @@ object EvaluatedAgent:
       val (msg, conversation) = delivered(delivery)
       val newHistory =
         history :+ HistoryEntry.Turn(conversation, msg.sender, msg.content, msg.trace)
-      val newPending = pending.copy(conversations = pending.conversations + conversation)
+      val newPending = pending.copy(
+        conversations = pending.conversations + conversation,
+        addressed = pending.addressed || conversation == ownConversation
+      )
       generating(agent, runner, agentName, ownConversation, newHistory, newPending)
 
     case (_, Participant.ReceiveEvents(events)) =>
@@ -182,7 +191,7 @@ object EvaluatedAgent:
         if observedTurns then pending.conversations + ownConversation
         else pending.conversations
       val newPending =
-        Pending(conversations = newConversations, events = pending.events ++ systemEvents)
+        pending.copy(conversations = newConversations, events = pending.events ++ systemEvents)
       generating(agent, runner, agentName, ownConversation, newHistory, newPending)
 
     case (ctx, AgentResult(Failure(e), _)) =>
@@ -218,7 +227,8 @@ object EvaluatedAgent:
             newHistory,
             events = pending.events,
             respondIn = conv,
-            Pending(pending.conversations - conv, Nil),
+            addressed = pending.addressed,
+            NothingPending.copy(conversations = pending.conversations - conv),
             ctx
           )
         case None if pending.events.nonEmpty =>
@@ -230,7 +240,8 @@ object EvaluatedAgent:
             newHistory,
             events = pending.events,
             respondIn = ownConversation,
-            Pending(Set.empty, Nil),
+            addressed = false,
+            NothingPending,
             ctx
           )
         case None =>
@@ -246,10 +257,13 @@ object EvaluatedAgent:
       history: List[HistoryEntry],
       events: List[Event],
       respondIn: String,
+      addressed: Boolean,
       pending: Pending,
       ctx: ActorContext[Participant.Command | AgentResult]
   )(using IdleReporter): Behavior[Participant.Command | AgentResult] =
-    ctx.pipeToSelf(safeStep(agent, history, events, respondIn))(AgentResult(_, respondIn))
+    ctx.pipeToSelf(safeStep(agent, history, events, respondIn, addressed))(
+      AgentResult(_, respondIn)
+    )
     generating(agent, runner, agentName, ownConversation, history, pending)
 
   /**
@@ -261,10 +275,11 @@ object EvaluatedAgent:
       agent: Agent,
       history: List[HistoryEntry],
       events: List[Event],
-      respondIn: String
+      respondIn: String,
+      addressed: Boolean
   ): Future[Action] =
     try
-      val result = agent.step(history, events, respondIn)
+      val result = agent.step(history, events, respondIn, addressed)
       if result == null then Future.failed(NullPointerException("Agent.step returned null"))
       else result
     catch case NonFatal(e) => Future.failed(e)

@@ -46,3 +46,18 @@ trait Agent:
       events: List[Event],
       respondIn: String
   ): Future[Action]
+
+  /**
+   * [[step]], told whether the step is `addressed`: something was said to the agent in its own
+   * conversation (a message or the kickoff) since its last step. When it isn't, the step was woken
+   * only by observed traffic or events, such as `all_waiting`, and saying nothing is a normal
+   * answer. What to do with it is the agent's choice. The simulator calls this one; the default
+   * ignores the flag, so agents that implement only [[step]] behave as before.
+   */
+  def step(
+      history: List[HistoryEntry],
+      events: List[Event],
+      respondIn: String,
+      addressed: Boolean
+  ): Future[Action] =
+    step(history, events, respondIn)

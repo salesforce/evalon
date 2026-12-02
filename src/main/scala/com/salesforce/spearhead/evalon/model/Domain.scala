@@ -21,8 +21,9 @@ import io.circe.*
 import io.circe.syntax.*
 
 /**
- * Signal constants used in prompts and checked by the simulator/agent. Scenario YAML prompts must
- * use these exact strings.
+ * Signal constants used in prompts and checked by the simulator/agent. `NoAction` is the built-in
+ * `ClaudeAgent`'s reply for "nothing to add"; it tells the model so itself, so scenario prompts
+ * don't mention it.
  */
 object Signals:
   val NoAction = "[NO_ACTION]"

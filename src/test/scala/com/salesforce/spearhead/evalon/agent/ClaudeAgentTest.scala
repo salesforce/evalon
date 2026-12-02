@@ -65,3 +65,44 @@ class ClaudeAgentTest extends AnyFunSuite:
       case other =>
         fail(s"expected Action.Send, got $other")
   }
+
+  /** A client that answers with `reply` and records each request's last message. */
+  private class RecordingClient(reply: String)
+      extends AnthropicClient("http://unused", "unused", backend = null):
+    @volatile var lastPrompt: String = ""
+    override def createMessage(request: CreateMessageRequest): Future[CreateMessageResponse] =
+      lastPrompt = request.messages.last.hcursor.get[String]("content").getOrElse("")
+      Future.successful(
+        CreateMessageResponse(
+          id = "resp",
+          content = List(ContentBlock.TextBlock(reply)),
+          stopReason = "end_turn",
+          usage = Usage(0, 0)
+        )
+      )
+
+  private val history = List(HistoryEntry.Turn("chat", "end_user", "My flight is delayed"))
+
+  test("an addressed step must be answered; only an unaddressed one offers [NO_ACTION]") {
+    val client = RecordingClient("I can help with that.")
+    val agent = ClaudeAgent(Map.empty, client)
+    def prompt(addressed: Boolean) =
+      Await.result(agent.step(history, Nil, "chat", addressed), 5.seconds)
+      client.lastPrompt
+
+    assert(prompt(addressed = true) == """[system]: Respond now in the "chat" conversation.""")
+    assert(!prompt(addressed = true).contains(Signals.NoAction))
+    assert(prompt(addressed = false).contains(Signals.NoAction))
+
+    // A caller of the three-argument step gets today's behavior: always answer.
+    Await.result(agent.step(history, Nil, "chat"), 5.seconds)
+    assert(!client.lastPrompt.contains(Signals.NoAction))
+  }
+
+  test("[NO_ACTION] on an unaddressed step sends nothing") {
+    val agent = ClaudeAgent(Map.empty, RecordingClient(Signals.NoAction))
+    val events = List(Event(Event.AllWaiting, Map.empty))
+    Await.result(agent.step(history, events, "chat", addressed = false), 5.seconds) match
+      case Action.Send(message, _) => assert(message.content.isEmpty)
+      case other => fail(s"expected an empty send, got $other")
+  }

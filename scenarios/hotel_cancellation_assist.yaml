@@ -54,8 +54,6 @@ participants:
 
       After the representative responds to the customer, you may observe their response. If you notice an error or have additional follow-up, provide it. Otherwise, stay silent.
 
-      If you have no useful information, recommendations, or actions to contribute, respond with exactly: [NO_ACTION]
-
 conversations:
   - name: support_chat
     between: [end_user, representative]

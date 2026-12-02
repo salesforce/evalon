@@ -514,6 +514,42 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     paths.foreach(path => assert(ScenarioLoader.load(path).map(_ => ()) == Right(()), path))
   }
 
+  test("an evaluated participant with both template and endpoint is rejected at load") {
+    // A remote agent doesn't receive the template (#48), so it would be silently ignored.
+    def agentYaml(fields: String) = """
+      |name: template-and-endpoint
+      |description: a prompt a remote agent never sees
+      |participants:
+      |  end_user:
+      |    type: simulated
+      |  agent:
+      |    type: evaluated
+      |""" + fields + """
+      |conversations:
+      |  - name: chat
+      |    between: [end_user, agent]
+      |    initiated_by: end_user
+      |""" + criteriaYaml
+    val both = loadYaml(agentYaml("""
+      |    endpoint: http://localhost:8080
+      |    template: You are the hotel's agent."""))
+    assert(both.left.exists(_.contains("both `template` and `endpoint`")), both)
+    assert(both.left.exists(_.contains("issues/48")), both)
+
+    List(
+      """
+      |    endpoint: http://localhost:8080""",
+      """
+      |    template: You are the hotel's agent.""",
+      """
+      |    endpoint: http://localhost:8080
+      |    template: "  """"
+    ).foreach { fields =>
+      val one = loadYaml(agentYaml(fields))
+      assert(one.isRight, (fields, one))
+    }
+  }
+
   test("a scenario with no evaluated participant is rejected at load") {
     val result = loadYaml("""
       |name: no-evaluated
