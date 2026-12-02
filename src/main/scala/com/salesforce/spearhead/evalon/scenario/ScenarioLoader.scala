@@ -106,7 +106,9 @@ object ScenarioLoader:
     // The template is the built-in agent's prompt, and `endpoint` replaces the built-in agent, so
     // the template would silently do nothing until remote agents receive it.
     val config = scenario.participants(agent.name)
-    if config.endpoint.isDefined && config.template.exists(t => !Text.isBlank(t)) then
+    // Blank values are checked too: a scenario built in code doesn't go through the decoder.
+    def set(value: Option[String]) = value.exists(v => !Text.isBlank(v))
+    if set(config.endpoint) && set(config.template) then
       Left(
         s"Evaluated participant ${agent.name} sets both `template` and `endpoint`, but a remote " +
           "agent doesn't receive the template yet, so it would be ignored. Remove one; see " +
@@ -338,9 +340,10 @@ object ScenarioLoader:
         }
 
   /**
-   * A participant's text field: absent or empty is no value, but anything else that isn't text is
-   * an error. Read leniently, a template written as a list would be dropped, and the agent would
-   * silently get the default prompt.
+   * A participant's text field: absent, empty or blank (see [[Text.isBlank]]), quoted or not, is no
+   * value, but anything else that isn't text is an error. Read leniently, a template written as a
+   * list would be dropped, and the agent would silently get the default prompt. Read literally,
+   * `endpoint: ""` would count as configured and point the run at no server.
    */
   private def optionalText(
       c: HCursor,
@@ -355,7 +358,7 @@ object ScenarioLoader:
         // The value stays out of the error: it reaches stderr and CI logs, and a misplaced
         // object (an endpoint with headers, say) can hold a credential.
         json.asString
-          .map(Some(_))
+          .map(text => Option.unless(Text.isBlank(text))(text))
           .toRight(
             s"Participant $participant's `$field` must be text, got ${json.name.toLowerCase}. $hint"
           )

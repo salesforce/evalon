@@ -596,6 +596,38 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     assert(empty.isRight, empty)
   }
 
+  test("a quoted empty or blank participant text field is no value, like an empty one") {
+    // `endpoint: ""` used to count as configured: Main built a RemoteAgent for "", and with a
+    // template the scenario was rejected for setting both.
+    val blanks = List("\"\"", "\"   \"", "\"\\u200b\"")
+    def agentYaml(fields: String) = """
+      |name: blank-field
+      |description: a quoted empty value
+      |participants:
+      |  end_user:
+      |    type: simulated
+      |  agent:
+      |    type: evaluated
+      |""" + fields + """
+      |conversations:
+      |  - name: chat
+      |    between: [end_user, agent]
+      |    initiated_by: end_user
+      |""" + criteriaYaml
+    blanks.foreach { blank =>
+      List("endpoint", "template", "persona", "goal").foreach { field =>
+        val loaded = loadYaml(agentYaml(s"\n      |    $field: $blank"))
+        val agent = loaded.fold(e => fail(s"$field: $blank: $e"), _.participants("agent"))
+        assert(agent.endpoint.isEmpty && agent.template.isEmpty, (field, blank, agent))
+        assert(agent.persona.isEmpty && agent.goal.isEmpty, (field, blank, agent))
+      }
+      val withTemplate = loadYaml(agentYaml(s"""
+        |    endpoint: $blank
+        |    template: You are the hotel's agent."""))
+      assert(withTemplate.isRight, (blank, withTemplate))
+    }
+  }
+
   test("a rejected participant field's value stays out of the error") {
     // The error reaches stderr and CI logs, and a misplaced endpoint object can hold a credential.
     val result = loadYaml("""
