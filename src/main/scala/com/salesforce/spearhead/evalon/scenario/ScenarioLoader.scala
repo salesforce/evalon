@@ -346,11 +346,13 @@ object ScenarioLoader:
       case None => Right(None)
       case Some(json) if json.isNull => Right(None)
       case Some(json) =>
+        // The value stays out of the error: it reaches stderr and CI logs, and a misplaced
+        // object (an endpoint with headers, say) can hold a credential.
         json.asString
           .map(Some(_))
           .toRight(
-            s"Participant $participant's `$field` must be text, got ${json.name.toLowerCase}: " +
-              s"${json.noSpaces}. For several lines, use a block scalar (`$field: |`)."
+            s"Participant $participant's `$field` must be text, got ${json.name.toLowerCase}. " +
+              s"For several lines, use a block scalar (`$field: |`)."
           )
 
   private def decodeConversations(cursor: ACursor): Either[String, List[ConversationConfig]] =

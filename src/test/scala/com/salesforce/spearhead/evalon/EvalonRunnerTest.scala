@@ -594,6 +594,32 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     assert(empty.isRight, empty)
   }
 
+  test("a rejected participant field's value stays out of the error") {
+    // The error reaches stderr and CI logs, and a misplaced endpoint object can hold a credential.
+    val result = loadYaml("""
+      |name: endpoint-object
+      |description: an endpoint written as an object
+      |participants:
+      |  end_user:
+      |    type: simulated
+      |  agent:
+      |    type: evaluated
+      |    endpoint:
+      |      url: http://localhost:8080
+      |      headers:
+      |        Authorization: Bearer sk-test-secret
+      |conversations:
+      |  - name: chat
+      |    between: [end_user, agent]
+      |    initiated_by: end_user
+      |""" + criteriaYaml)
+    val error = result.left.getOrElse(fail(s"expected a load error, got $result"))
+    assert(error.contains("agent") && error.contains("`endpoint`") && error.contains("object"))
+    List("sk-test-secret", "Authorization", "localhost").foreach { part =>
+      assert(!error.contains(part), error)
+    }
+  }
+
   test("a scenario with no evaluated participant is rejected at load") {
     val result = loadYaml("""
       |name: no-evaluated
