@@ -305,16 +305,19 @@ object ScenarioLoader:
                 case "slow" => Some(ResponseSpeed.Slow)
                 case _ => None
               }
-              Right(
-                name -> ParticipantConfig(
-                  name = name,
-                  participantType = pType,
-                  persona = c.downField("persona").as[String].getOrElse(""),
-                  goal = c.downField("goal").as[String].getOrElse(""),
-                  template = c.downField("template").as[String].toOption,
-                  endpoint = c.downField("endpoint").as[String].toOption,
-                  responseSpeed = responseSpeed
-                )
+              for
+                persona <- optionalText(c, name, "persona")
+                goal <- optionalText(c, name, "goal")
+                template <- optionalText(c, name, "template")
+                endpoint <- optionalText(c, name, "endpoint")
+              yield name -> ParticipantConfig(
+                name = name,
+                participantType = pType,
+                persona = persona.getOrElse(""),
+                goal = goal.getOrElse(""),
+                template = template,
+                endpoint = endpoint,
+                responseSpeed = responseSpeed
               )
           }
           results.foldLeft(
@@ -328,6 +331,27 @@ object ScenarioLoader:
             case (Right(acc), Right(pair)) => Right(acc + pair)
           }
         }
+
+  /**
+   * A participant's text field: absent or empty is no value, but anything else that isn't text is
+   * an error. Read leniently, a template written as a list would be dropped, and the agent would
+   * silently get the default prompt.
+   */
+  private def optionalText(
+      c: HCursor,
+      participant: String,
+      field: String
+  ): Either[String, Option[String]] =
+    c.downField(field).focus match
+      case None => Right(None)
+      case Some(json) if json.isNull => Right(None)
+      case Some(json) =>
+        json.asString
+          .map(Some(_))
+          .toRight(
+            s"Participant $participant's `$field` must be text, got ${json.name.toLowerCase}: " +
+              s"${json.noSpaces}. For several lines, use a block scalar (`$field: |`)."
+          )
 
   private def decodeConversations(cursor: ACursor): Either[String, List[ConversationConfig]] =
     cursor.focus match

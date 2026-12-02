@@ -550,6 +550,50 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     }
   }
 
+  test("a participant text field that isn't text is rejected at load, not dropped") {
+    // Read leniently, a list or a number decoded as no value: a malformed template silently gave
+    // the agent the generic prompt, and a malformed endpoint silently ran the built-in agent.
+    def withAgentField(field: String) = """
+      |name: malformed-field
+      |description: a field that isn't text
+      |participants:
+      |  end_user:
+      |    type: simulated
+      |  agent:
+      |    type: evaluated
+      |""" + field + """
+      |conversations:
+      |  - name: chat
+      |    between: [end_user, agent]
+      |    initiated_by: end_user
+      |""" + criteriaYaml
+    List(
+      "template" -> """
+        |    template:
+        |      - You are the hotel's agent.""",
+      "template" -> """
+        |    template: 42""",
+      "template" -> """
+        |    template:
+        |      prompt: You are the hotel's agent.""",
+      "endpoint" -> """
+        |    endpoint: [http://localhost:8080]""",
+      "persona" -> """
+        |    persona: [calm, precise]""",
+      "goal" -> """
+        |    goal: true"""
+    ).foreach { (name, field) =>
+      val result = loadYaml(withAgentField(field))
+      assert(result.left.exists(_.contains(s"`$name`")), (field, result))
+      assert(result.left.exists(_.contains("agent")), (field, result))
+    }
+
+    // An empty value is no value, as before.
+    val empty = loadYaml(withAgentField("""
+      |    template:"""))
+    assert(empty.isRight, empty)
+  }
+
   test("a scenario with no evaluated participant is rejected at load") {
     val result = loadYaml("""
       |name: no-evaluated
