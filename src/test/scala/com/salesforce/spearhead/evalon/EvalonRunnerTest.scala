@@ -586,6 +586,8 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
       val result = loadYaml(withAgentField(field))
       assert(result.left.exists(_.contains(s"`$name`")), (field, result))
       assert(result.left.exists(_.contains("agent")), (field, result))
+      val hint = if name == "endpoint" then "Write the URL as text" else s"`$name: |`"
+      assert(result.left.exists(_.contains(hint)), (field, result))
     }
 
     // An empty value is no value, as before.
@@ -615,6 +617,9 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
       |""" + criteriaYaml)
     val error = result.left.getOrElse(fail(s"expected a load error, got $result"))
     assert(error.contains("agent") && error.contains("`endpoint`") && error.contains("object"))
+    // A URL isn't prose: the block-scalar hint for templates would be wrong advice here.
+    assert(error.contains("Write the URL as text"), error)
+    assert(!error.contains("block scalar"), error)
     List("sk-test-secret", "Authorization", "localhost").foreach { part =>
       assert(!error.contains(part), error)
     }

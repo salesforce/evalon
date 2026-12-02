@@ -306,10 +306,15 @@ object ScenarioLoader:
                 case _ => None
               }
               for
-                persona <- optionalText(c, name, "persona")
-                goal <- optionalText(c, name, "goal")
-                template <- optionalText(c, name, "template")
-                endpoint <- optionalText(c, name, "endpoint")
+                persona <- optionalText(c, name, "persona", proseHint("persona"))
+                goal <- optionalText(c, name, "goal", proseHint("goal"))
+                template <- optionalText(c, name, "template", proseHint("template"))
+                endpoint <- optionalText(
+                  c,
+                  name,
+                  "endpoint",
+                  "Write the URL as text, e.g. `endpoint: https://agent.example.com`."
+                )
               yield name -> ParticipantConfig(
                 name = name,
                 participantType = pType,
@@ -340,7 +345,8 @@ object ScenarioLoader:
   private def optionalText(
       c: HCursor,
       participant: String,
-      field: String
+      field: String,
+      hint: String
   ): Either[String, Option[String]] =
     c.downField(field).focus match
       case None => Right(None)
@@ -351,9 +357,11 @@ object ScenarioLoader:
         json.asString
           .map(Some(_))
           .toRight(
-            s"Participant $participant's `$field` must be text, got ${json.name.toLowerCase}. " +
-              s"For several lines, use a block scalar (`$field: |`)."
+            s"Participant $participant's `$field` must be text, got ${json.name.toLowerCase}. $hint"
           )
+
+  private def proseHint(field: String) =
+    s"For several lines, use a block scalar (`$field: |`)."
 
   private def decodeConversations(cursor: ACursor): Either[String, List[ConversationConfig]] =
     cursor.focus match
