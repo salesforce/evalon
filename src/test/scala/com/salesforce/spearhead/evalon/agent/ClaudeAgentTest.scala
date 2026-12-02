@@ -54,7 +54,7 @@ class ClaudeAgentTest extends AnyFunSuite:
     )
 
     val action =
-      Await.result(agent.step(history = Nil, events = Nil, respondIn = "chat"), 5.seconds)
+      Await.result(agent.step(AgentStep(Nil, Nil, "chat", addressed = true)), 5.seconds)
 
     val expected = "Reached the maximum of 2 tool-use rounds without completing the request."
     action match
@@ -87,22 +87,18 @@ class ClaudeAgentTest extends AnyFunSuite:
     val client = RecordingClient("I can help with that.")
     val agent = ClaudeAgent(Map.empty, client)
     def prompt(addressed: Boolean) =
-      Await.result(agent.step(history, Nil, "chat", addressed), 5.seconds)
+      Await.result(agent.step(AgentStep(history, Nil, "chat", addressed)), 5.seconds)
       client.lastPrompt
 
     assert(prompt(addressed = true) == """[system]: Respond now in the "chat" conversation.""")
     assert(!prompt(addressed = true).contains(Signals.NoAction))
     assert(prompt(addressed = false).contains(Signals.NoAction))
-
-    // A caller of the three-argument step gets today's behavior: always answer.
-    Await.result(agent.step(history, Nil, "chat"), 5.seconds)
-    assert(!client.lastPrompt.contains(Signals.NoAction))
   }
 
   test("[NO_ACTION] on an unaddressed step sends nothing") {
     val agent = ClaudeAgent(Map.empty, RecordingClient(Signals.NoAction))
     val events = List(Event(Event.AllWaiting, Map.empty))
-    Await.result(agent.step(history, events, "chat", addressed = false), 5.seconds) match
+    Await.result(agent.step(AgentStep(history, events, "chat", addressed = false)), 5.seconds) match
       case Action.Send(message, _) => assert(message.content.isEmpty)
       case other => fail(s"expected an empty send, got $other")
   }
@@ -116,7 +112,8 @@ class ClaudeAgentTest extends AnyFunSuite:
       Event(Event.AllWaiting, Map.empty),
       Event("flight_status", Map("delay" -> Json.fromInt(90)))
     ).foreach { event =>
-      val action = Await.result(agent.step(Nil, List(event), "chat", addressed = false), 5.seconds)
+      val action =
+        Await.result(agent.step(AgentStep(Nil, List(event), "chat", addressed = false)), 5.seconds)
       assert(client.lastPrompt.contains(Signals.NoAction), (event, client.lastPrompt))
       assert(!client.lastPrompt.contains("Please begin"), (event, client.lastPrompt))
       action match

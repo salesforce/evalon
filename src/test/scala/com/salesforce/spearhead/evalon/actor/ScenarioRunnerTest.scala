@@ -28,7 +28,7 @@ import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 
 import com.salesforce.spearhead.evalon.actor.ScenarioRunner.SimulationResult
-import com.salesforce.spearhead.evalon.agent.Agent
+import com.salesforce.spearhead.evalon.agent.{Agent, AgentStep}
 import com.salesforce.spearhead.evalon.llm.{Llm, TestLlm}
 import com.salesforce.spearhead.evalon.model.*
 
@@ -61,10 +61,10 @@ class ScenarioRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     val steps = LinkedBlockingQueue[List[Event]]()
     @volatile var lastHistory: List[HistoryEntry] = Nil
     private val count = AtomicInteger()
-    def step(history: List[HistoryEntry], events: List[Event], respondIn: String): Future[Action] =
-      steps.put(events)
-      lastHistory = history
-      Future.successful(reply(count.getAndIncrement(), events))
+    def step(request: AgentStep): Future[Action] =
+      steps.put(request.events)
+      lastHistory = request.history
+      Future.successful(reply(count.getAndIncrement(), request.events))
     def allWaitingSeen: Int =
       steps.toArray.toList.map(_.asInstanceOf[List[Event]]).count(_.exists(_.name == "all_waiting"))
 

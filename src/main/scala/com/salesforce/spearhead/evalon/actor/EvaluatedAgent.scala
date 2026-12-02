@@ -24,7 +24,7 @@ import scala.util.{Failure, Success, Try}
 import org.apache.pekko.actor.typed.scaladsl.{ActorContext, Behaviors}
 import org.apache.pekko.actor.typed.{ActorRef, Behavior}
 
-import com.salesforce.spearhead.evalon.agent.Agent
+import com.salesforce.spearhead.evalon.agent.{Agent, AgentStep}
 import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry, Message}
 
 /**
@@ -279,7 +279,7 @@ object EvaluatedAgent:
       addressed: Boolean
   ): Future[Action] =
     try
-      val result = agent.step(history, events, respondIn, addressed)
+      val result = agent.step(AgentStep(history, events, respondIn, addressed))
       if result == null then Future.failed(NullPointerException("Agent.step returned null"))
       else result
     catch case NonFatal(e) => Future.failed(e)

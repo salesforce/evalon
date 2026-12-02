@@ -27,7 +27,7 @@ import scala.concurrent.{Await, Future}
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 
-import com.salesforce.spearhead.evalon.agent.{Agent, AgentReply, SimpleAgent}
+import com.salesforce.spearhead.evalon.agent.{Agent, AgentReply, AgentStep, SimpleAgent}
 import com.salesforce.spearhead.evalon.llm.{Llm, TestLlm}
 import com.salesforce.spearhead.evalon.model.*
 import com.salesforce.spearhead.evalon.scenario.ScenarioLoader
@@ -74,7 +74,7 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
         CompletableFuture.completedFuture(AgentReply.send("hello", """{"intent":"greet"}""")),
       "agent"
     )
-    Await.result(agent.step(Nil, Nil, "chat"), 5.seconds) match
+    Await.result(agent.step(AgentStep(Nil, Nil, "chat", addressed = true)), 5.seconds) match
       case Action.Send(msg, _) =>
         assert(msg.content == "hello")
         assert(msg.trace.contains(Json.obj("intent" -> "greet".asJson)))
@@ -108,7 +108,7 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     val history = List(
       HistoryEntry.Turn("chat", "end_user", "hi", Some(Json.obj("k" -> Json.fromString("v"))))
     )
-    Await.result(agent.step(history, Nil, "chat"), 5.seconds)
+    Await.result(agent.step(AgentStep(history, Nil, "chat", addressed = true)), 5.seconds)
     assert(captured == """{"k":"v"}""")
   }
 
@@ -120,7 +120,7 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
       "agent"
     )
     intercept[IllegalArgumentException] {
-      Await.result(agent.step(Nil, Nil, "chat"), 5.seconds)
+      Await.result(agent.step(AgentStep(Nil, Nil, "chat", addressed = true)), 5.seconds)
     }
   }
 
@@ -182,8 +182,8 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     val histories = new java.util.concurrent.ConcurrentLinkedQueue[List[HistoryEntry]]()
     val calls = new AtomicInteger()
     val agent = new Agent:
-      def step(h: List[HistoryEntry], e: List[Event], r: String): Future[Action] =
-        histories.add(h)
+      def step(request: AgentStep): Future[Action] =
+        histories.add(request.history)
         Future.successful(
           if calls.getAndIncrement() == 0 then Action.send("remote-bot", "unique answer")
           else Action.End
@@ -252,7 +252,7 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
   // is by-name, so it can throw synchronously or return null before yielding a Future.
   private def rawAgent(body: => Future[Action]): Agent =
     new Agent:
-      def step(h: List[HistoryEntry], e: List[Event], r: String): Future[Action] = body
+      def step(request: AgentStep): Future[Action] = body
 
   test("a raw agent whose step throws synchronously fails the run") {
     // The throw happens before a Future exists, so pipeToSelf never sees it. It must still be

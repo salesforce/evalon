@@ -27,7 +27,7 @@ import org.apache.pekko.actor.testkit.typed.scaladsl.{ActorTestKit, FishingOutco
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 
-import com.salesforce.spearhead.evalon.agent.Agent
+import com.salesforce.spearhead.evalon.agent.{Agent, AgentStep}
 import com.salesforce.spearhead.evalon.model.*
 
 class EvaluatedAgentTest extends AnyFunSuite with BeforeAndAfterAll:
@@ -48,15 +48,8 @@ class EvaluatedAgentTest extends AnyFunSuite with BeforeAndAfterAll:
   /** An agent whose steps block until the test completes them. */
   private class ControlledAgent extends Agent:
     val calls = LinkedBlockingQueue[StepCall]()
-    def step(history: List[HistoryEntry], events: List[Event], respondIn: String): Future[Action] =
-      Future.failed(AssertionError("the simulator calls the step that says whether it's addressed"))
-    override def step(
-        history: List[HistoryEntry],
-        events: List[Event],
-        respondIn: String,
-        addressed: Boolean
-    ): Future[Action] =
-      val call = StepCall(history, events, respondIn, addressed)
+    def step(request: AgentStep): Future[Action] =
+      val call = StepCall(request.history, request.events, request.respondIn, request.addressed)
       calls.put(call)
       call.reply.future
 

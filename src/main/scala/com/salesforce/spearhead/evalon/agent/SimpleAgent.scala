@@ -30,7 +30,7 @@ import io.circe.Json
 import io.circe.parser.parse
 import io.circe.syntax.*
 
-import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry}
+import com.salesforce.spearhead.evalon.model.{Action, HistoryEntry}
 
 /** One conversational turn from the simulator history, without Scala collections or circe. */
 final class HistoryTurn(
@@ -78,12 +78,10 @@ trait SimpleAgent:
 
 object SimpleAgent:
   def toAgent(simpleAgent: SimpleAgent, agentName: String)(using ExecutionContext): Agent =
+    // `addressed` isn't passed on: SimpleAgent keeps its smaller Java-facing signature.
     new Agent:
-      def step(
-          history: List[HistoryEntry],
-          events: List[Event],
-          respondIn: String
-      ): Future[Action] =
+      def step(request: AgentStep): Future[Action] =
+        val AgentStep(history, events, respondIn, _) = request
         val turns = history.collect { case HistoryEntry.Turn(c, s, content, trace) =>
           HistoryTurn(c, s, content, Optional.ofNullable(trace.map(_.noSpaces).orNull))
         }.asJava

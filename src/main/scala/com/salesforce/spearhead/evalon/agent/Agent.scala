@@ -22,6 +22,27 @@ import scala.concurrent.Future
 import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry}
 
 /**
+ * What the agent gets for one step.
+ *
+ * @param history
+ *   everything the agent has seen and done so far, including its own messages and tool work
+ * @param events
+ *   system events since its last step, such as `all_waiting` or an event source's emissions
+ * @param respondIn
+ *   the conversation its reply goes to
+ * @param addressed
+ *   whether something was said to the agent in its own conversation (a message or the kickoff)
+ *   since its last step. When it wasn't, the step was woken only by observed traffic or events, and
+ *   saying nothing (an empty send) is a normal answer. What to do with it is the agent's choice.
+ */
+final case class AgentStep(
+    history: List[HistoryEntry],
+    events: List[Event],
+    respondIn: String,
+    addressed: Boolean
+)
+
+/**
  * Protocol that any agent must implement to be evaluated.
  *
  * Stateless across calls — the simulator owns all conversation history (including the agent's own
@@ -32,7 +53,7 @@ import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry}
 trait Agent:
 
   /**
-   * Produce the agent's next action for `respondIn`, given the history and pending events.
+   * Produce the agent's next action for `request.respondIn`.
    *
    * Must not block the calling thread. `step` is invoked inline on the simulator's actor
    * dispatcher, so any blocking work (network, disk, `Await`) done synchronously before the
@@ -41,23 +62,4 @@ trait Agent:
    * completes when it finishes. A synchronous throw or a null result is treated as a step failure
    * and fails the run.
    */
-  def step(
-      history: List[HistoryEntry],
-      events: List[Event],
-      respondIn: String
-  ): Future[Action]
-
-  /**
-   * [[step]], told whether the step is `addressed`: something was said to the agent in its own
-   * conversation (a message or the kickoff) since its last step. When it isn't, the step was woken
-   * only by observed traffic or events, such as `all_waiting`, and saying nothing is a normal
-   * answer. What to do with it is the agent's choice. The simulator calls this one; the default
-   * ignores the flag, so agents that implement only [[step]] behave as before.
-   */
-  def step(
-      history: List[HistoryEntry],
-      events: List[Event],
-      respondIn: String,
-      addressed: Boolean
-  ): Future[Action] =
-    step(history, events, respondIn)
+  def step(request: AgentStep): Future[Action]
