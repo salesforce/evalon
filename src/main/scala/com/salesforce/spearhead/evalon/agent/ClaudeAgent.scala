@@ -93,16 +93,17 @@ class ClaudeAgent(
           }
           .mkString("\n") + "\n\n"
 
+    // `addressed` comes first: a step woken only by an event, such as all_waiting in a scenario
+    // with no initiator, can come before anyone has spoken, and isn't an invitation to begin.
     val nudge =
-      if baseMessages.isEmpty then
-        s"""${eventLines}The "$respondIn" conversation is starting. Please begin."""
-      else if addressed then
-        s"""${eventLines}[system]: Respond now in the "$respondIn" conversation."""
-      else
+      if !addressed then
         // Woken by something observed, not by a message to the agent: silence is a normal answer.
-        s"""${eventLines}[system]: Nobody has written to you since your last turn. If you have """ +
-          s"""something to add, write it for the "$respondIn" conversation. Otherwise reply with """ +
-          s"""exactly ${Signals.NoAction} and nothing is sent."""
+        s"""${eventLines}[system]: No message to you prompted this turn. If you have something """ +
+          s"""to add, write it for the "$respondIn" conversation. Otherwise reply with exactly """ +
+          s"""${Signals.NoAction} and nothing is sent."""
+      else if baseMessages.isEmpty then
+        s"""${eventLines}The "$respondIn" conversation is starting. Please begin."""
+      else s"""${eventLines}[system]: Respond now in the "$respondIn" conversation."""
 
     val initialMessages = baseMessages :+ Json.obj(
       "role" -> "user".asJson,

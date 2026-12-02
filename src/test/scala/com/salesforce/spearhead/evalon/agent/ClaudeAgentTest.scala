@@ -106,3 +106,21 @@ class ClaudeAgentTest extends AnyFunSuite:
       case Action.Send(message, _) => assert(message.content.isEmpty)
       case other => fail(s"expected an empty send, got $other")
   }
+
+  test("an unaddressed step with no history offers [NO_ACTION], not an invitation to begin") {
+    // A scenario with no initiator reaches all_waiting before anyone has spoken; a source event can
+    // also arrive first. Neither asks the agent to open the conversation.
+    val client = RecordingClient(Signals.NoAction)
+    val agent = ClaudeAgent(Map.empty, client)
+    List(
+      Event(Event.AllWaiting, Map.empty),
+      Event("flight_status", Map("delay" -> Json.fromInt(90)))
+    ).foreach { event =>
+      val action = Await.result(agent.step(Nil, List(event), "chat", addressed = false), 5.seconds)
+      assert(client.lastPrompt.contains(Signals.NoAction), (event, client.lastPrompt))
+      assert(!client.lastPrompt.contains("Please begin"), (event, client.lastPrompt))
+      action match
+        case Action.Send(message, _) => assert(message.content.isEmpty, event)
+        case other => fail(s"expected an empty send, got $other")
+    }
+  }
