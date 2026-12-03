@@ -26,7 +26,12 @@ import com.salesforce.spearhead.evalon.model.*
 
 object ScenarioLoader:
 
-  private val reservedNames = Set("user", "assistant")
+  /** Participant names the harness uses itself, and why. */
+  private val reservedNames = Map(
+    Message.KickoffSender -> "the sender of the kickoff",
+    "user" -> "an LLM API role",
+    "assistant" -> "an LLM API role"
+  )
 
   /**
    * The participant under test and the one conversation it replies in. Every check on the evaluated
@@ -81,6 +86,7 @@ object ScenarioLoader:
    */
   def validateSimulation(scenario: Scenario): Either[String, Evaluated] =
     for
+      _ <- validateParticipantNames(scenario)
       _ <- validateEventSourceNames(scenario)
       _ <- validateEmittedEventNames(scenario)
       _ <- validateConversationNames(scenario)
@@ -100,6 +106,19 @@ object ScenarioLoader:
       _ <- validateSimulation(scenario)
       _ <- validateEvalCriteria(scenario)
     yield ()
+
+  private def validateParticipantNames(scenario: Scenario): Either[String, Unit] =
+    // Checked here, not in the decoder, so a scenario built in code can't use them either. The
+    // runner names participants by their key, so the key is what's checked.
+    val reserved = scenario.participants.keys.toList.sorted.collect {
+      case name if reservedNames.contains(name) => s"'$name' (${reservedNames(name)})"
+    }
+    if reserved.nonEmpty then
+      Left(
+        s"Participant name(s) reserved for the harness: ${reserved.mkString(", ")}. " +
+          "Choose different names."
+      )
+    else Right(())
 
   private def validateConversationNames(scenario: Scenario): Either[String, Unit] =
     // The runner routes by conversation name: a message is delivered to every participant in a
@@ -275,42 +294,37 @@ object ScenarioLoader:
       case Some(json) =>
         json.as[Map[String, Json]].left.map(_.getMessage).flatMap { map =>
           val results = map.map { (name, pJson) =>
-            if reservedNames.contains(name) then
-              Left(
-                s"Participant name '$name' is reserved (conflicts with LLM API roles). Choose a different name."
+            val c = pJson.hcursor
+            val typeStr = c.downField("type").as[String].getOrElse("simulated")
+            val pType = typeStr match
+              case "evaluated" => ParticipantType.Evaluated
+              case "custom" => ParticipantType.Custom
+              case _ => ParticipantType.Simulated
+            val responseSpeed = c.downField("response_speed").as[String].toOption.flatMap {
+              case "fast" => Some(ResponseSpeed.Fast)
+              case "medium" => Some(ResponseSpeed.Medium)
+              case "slow" => Some(ResponseSpeed.Slow)
+              case _ => None
+            }
+            for
+              persona <- optionalText(c, name, "persona", proseHint("persona"))
+              goal <- optionalText(c, name, "goal", proseHint("goal"))
+              template <- optionalText(c, name, "template", proseHint("template"))
+              endpoint <- optionalText(
+                c,
+                name,
+                "endpoint",
+                "Write the URL as text, e.g. `endpoint: https://agent.example.com`."
               )
-            else
-              val c = pJson.hcursor
-              val typeStr = c.downField("type").as[String].getOrElse("simulated")
-              val pType = typeStr match
-                case "evaluated" => ParticipantType.Evaluated
-                case "custom" => ParticipantType.Custom
-                case _ => ParticipantType.Simulated
-              val responseSpeed = c.downField("response_speed").as[String].toOption.flatMap {
-                case "fast" => Some(ResponseSpeed.Fast)
-                case "medium" => Some(ResponseSpeed.Medium)
-                case "slow" => Some(ResponseSpeed.Slow)
-                case _ => None
-              }
-              for
-                persona <- optionalText(c, name, "persona", proseHint("persona"))
-                goal <- optionalText(c, name, "goal", proseHint("goal"))
-                template <- optionalText(c, name, "template", proseHint("template"))
-                endpoint <- optionalText(
-                  c,
-                  name,
-                  "endpoint",
-                  "Write the URL as text, e.g. `endpoint: https://agent.example.com`."
-                )
-              yield name -> ParticipantConfig(
-                name = name,
-                participantType = pType,
-                persona = persona.getOrElse(""),
-                goal = goal.getOrElse(""),
-                template = template,
-                endpoint = endpoint,
-                responseSpeed = responseSpeed
-              )
+            yield name -> ParticipantConfig(
+              name = name,
+              participantType = pType,
+              persona = persona.getOrElse(""),
+              goal = goal.getOrElse(""),
+              template = template,
+              endpoint = endpoint,
+              responseSpeed = responseSpeed
+            )
           }
           results.foldLeft(
             Right(Map.empty[String, ParticipantConfig]): Either[

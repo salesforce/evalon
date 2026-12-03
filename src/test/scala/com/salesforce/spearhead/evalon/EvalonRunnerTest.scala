@@ -453,6 +453,50 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     assert(ex.getMessage.contains("only one evaluated participant"))
   }
 
+  test("a participant named system is rejected, so its messages can't pass for the kickoff") {
+    // The kickoff reaches the agent as a turn from "system". An agent named system would take the
+    // kickoff for its own turn, and any participant named system could fake one.
+    List("evaluated", "simulated").foreach { kind =>
+      val other = if kind == "evaluated" then "simulated" else "evaluated"
+      val loaded = loadYaml(s"""
+        |name: reserved-system
+        |description: d
+        |participants:
+        |  system:
+        |    type: $kind
+        |  end_user:
+        |    type: $other
+        |conversations:
+        |  - name: chat
+        |    between: [end_user, system]
+        |    initiated_by: end_user
+        |$criteriaYaml""")
+      assert(loaded.left.exists(_.contains("'system' (the sender of the kickoff)")), (kind, loaded))
+    }
+  }
+
+  test("reserved participant names are rejected in a scenario built in code too") {
+    val base = scenario("reserved-direct")
+    List("system", "user", "assistant").foreach { reserved =>
+      val s = base.copy(
+        participants = base.participants
+          .removed("agent")
+          .updated(
+            reserved,
+            ParticipantConfig(reserved, ParticipantType.Evaluated)
+          ),
+        conversations =
+          List(ConversationConfig("chat", List("end_user", reserved), Some("end_user")))
+      )
+      val agent: SimpleAgent = (_, _, _) => CompletableFuture.completedFuture(AgentReply.end())
+      val ex = intercept[IllegalArgumentException] {
+        evalon.runSimple(s, agent, judgeAndChatLlm, failFastOptions)
+      }
+      assert(ex.getMessage.contains(s"'$reserved'"), ex.getMessage)
+      assert(ex.getMessage.contains("reserved for the harness"), ex.getMessage)
+    }
+  }
+
   test("an event source declaring a reserved event name is rejected at run") {
     val source = EventSourceConfig(
       "case_events",

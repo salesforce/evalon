@@ -32,6 +32,14 @@ object Signals:
 case class Message(sender: String, content: String, trace: Option[Json] = None)
 
 object Message:
+
+  /**
+   * The sender of the kickoff, the runner's opening turn, as it appears in a history. No
+   * participant may have this name, or an agent couldn't tell the kickoff from that participant's
+   * messages.
+   */
+  val KickoffSender = "system"
+
   given Encoder[Message] = Encoder.instance { m =>
     val base = Json.obj("sender" -> m.sender.asJson, "content" -> m.content.asJson)
     m.trace.fold(base)(t => base.deepMerge(Json.obj("trace" -> t)))

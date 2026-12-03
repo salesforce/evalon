@@ -28,9 +28,11 @@ object Participant:
 
   /**
    * The runner opening `conversation` for its initiator. A command of its own, not a message, so no
-   * participant's message (even from one named "system") can be taken for a kickoff.
+   * participant's message can be taken for a kickoff by the actors. An agent reading a history sees
+   * it as a turn from [[Message.KickoffSender]], a name no participant may have.
    */
   case class Kickoff(conversation: String) extends Command
 
   /** How a kickoff reads in a history of messages, for participants that keep one. */
-  val KickoffMessage: Message = Message("system", "The conversation is starting. Please begin.")
+  val KickoffMessage: Message =
+    Message(Message.KickoffSender, "The conversation is starting. Please begin.")
