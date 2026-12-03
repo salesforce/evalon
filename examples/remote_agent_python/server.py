@@ -95,19 +95,24 @@ def step(req: StepRequest):
     # Decide what to say in req.respond_in. Run any tools yourself; report them in tool_interactions.
     # A real agent would use req.template (and persona, goal) as or in its system prompt.
     #
-    # Evalon keeps the history, so "new" means: said by someone else since our last message.
-    new = []
-    for e in reversed(req.history):
-        if isinstance(e, Turn):
-            if e.sender == "agent":
-                break
-            new.append(e)
+    turns = [e for e in req.history if isinstance(e, Turn)]
     if req.addressed:
-        last = new[0].content if new else "(no prior message)"
+        # Someone wrote to us in respond_in: echo their latest message there. Not "the latest
+        # since our last message": one that arrived while we were answering is recorded before
+        # our answer, so that scan would miss it.
+        said = [t for t in turns if t.conversation == req.respond_in and t.sender != "agent"]
+        last = said[-1].content if said else "(no prior message)"
         return send(f"Echo from remote agent: {last}")
+    # Not addressed, but there may be something new in a conversation we observe. An assist agent
+    # has to speak up here: if it waited to be addressed, nobody might ever address it. "New"
+    # means said by someone else since our last message, which can miss what arrived while we
+    # were answering. A real agent would read the whole history instead.
+    new = []
+    for t in reversed(turns):
+        if t.sender == "agent":
+            break
+        new.append(t)
     if new:
-        # Not addressed, but there's something new in a conversation we observe. An assist agent
-        # has to speak up here: if it waited to be addressed, nobody might ever address it.
         last = new[0]
         return send(f"Noticed in {last.conversation}: {last.content}")
     # Nothing new, e.g. all_waiting after we already answered: stay silent.
