@@ -119,7 +119,8 @@ def step(req: StepRequest):
     if new:
         last = new[0]
         return send(f"Noticed in {last.conversation}: {last.content}")
-    # Nothing new, e.g. all_waiting after we already answered: stay silent.
+    # Nothing since our last message, e.g. all_waiting after we already answered, or a message
+    # that arrived while we were answering (see above): stay silent.
     return send("")
 
 
