@@ -120,7 +120,7 @@ Wire format (request):
   "goal": "..."
 }
 ```
-`addressed` is true when something was said to the agent in its own conversation (a message or the kickoff) since its last step. When it is false, the step was woken only by observed traffic or events such as `all_waiting`, and an empty message (which sends nothing) is a normal answer. `template`, `persona` and `goal` are omitted when the scenario doesn't set them; what to do with them is the server's choice. `protocol_version` 2 added `addressed`, `template`, `persona` and `goal`. Version 1 requests, from older Evalon versions, have none of them, so a server that accepts both should treat a missing `addressed` as true. A server must ignore fields it doesn't know.
+`addressed` is true when something was said to the agent in its own conversation (a message or the kickoff) since its last step. When it is false, the step was woken only by observed traffic or events such as `all_waiting`, and an empty message (which sends nothing) is a normal answer. Not being addressed doesn't mean nothing needs saying: an assist agent that waits to be addressed may never be, so the example server below comments on new observed messages and stays silent only when nothing new was said. `template`, `persona` and `goal` are omitted when the scenario doesn't set them; what to do with them is the server's choice. `protocol_version` 2 added `addressed`, `template`, `persona` and `goal`. Version 1 requests, from older Evalon versions, have none of them, so a server that accepts both should treat a missing `addressed` as true. A server must ignore fields it doesn't know.
 
 Wire format (response):
 ```json
@@ -142,7 +142,7 @@ A Java `SimpleAgent` can attach the same generation trace as an optional JSON st
 AgentReply.send(content, objectMapper.writeValueAsString(traceMap));
 ```
 
-A minimal Python server (FastAPI, ~70 lines) lives at [`examples/remote_agent_python/server.py`](examples/remote_agent_python/server.py). With [`uv`](https://github.com/astral-sh/uv) installed:
+A minimal Python server (FastAPI, ~120 lines) lives at [`examples/remote_agent_python/server.py`](examples/remote_agent_python/server.py). With [`uv`](https://github.com/astral-sh/uv) installed:
 
 ```bash
 uv run examples/remote_agent_python/server.py
