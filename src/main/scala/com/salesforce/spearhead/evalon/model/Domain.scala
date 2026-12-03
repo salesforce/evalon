@@ -34,9 +34,9 @@ case class Message(sender: String, content: String, trace: Option[Json] = None)
 object Message:
 
   /**
-   * The sender of the kickoff, the runner's opening turn, as it appears in a history. No
-   * participant may have this name, or an agent couldn't tell the kickoff from that participant's
-   * messages.
+   * The sender shown for the kickoff, the runner's opening line, where a history is rendered as
+   * text. No participant may have this name, or a model reading that text couldn't tell the kickoff
+   * from that participant's messages.
    */
   val KickoffSender = "system"
 
@@ -97,14 +97,11 @@ object Event:
   /** Sent by the runner to the evaluated agent when every participant is waiting. */
   val AllWaiting = "all_waiting"
 
-  /** Used by the runner to forward observed conversation messages to observers. */
-  val ConversationMessage = "conversation_message"
-
   /**
    * Event names the harness itself sends. Event sources may not emit them: the loader rejects them
    * in `emits`, and the runner drops them from emissions, so they can't be impersonated.
    */
-  val ReservedNames: Set[String] = Set(AllWaiting, ConversationMessage)
+  val ReservedNames: Set[String] = Set(AllWaiting)
   given Encoder[Event] = Encoder.instance { e =>
     Json.obj("name" -> e.name.asJson, "data" -> e.data.asJson)
   }

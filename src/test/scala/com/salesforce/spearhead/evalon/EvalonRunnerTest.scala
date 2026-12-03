@@ -23,10 +23,12 @@ import java.util.concurrent.atomic.AtomicInteger
 
 import scala.concurrent.duration.*
 import scala.concurrent.{Await, Future}
+import scala.jdk.CollectionConverters.*
 
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 
+import com.salesforce.spearhead.evalon.actor.Participant
 import com.salesforce.spearhead.evalon.agent.{Agent, AgentReply, AgentStep, SimpleAgent}
 import com.salesforce.spearhead.evalon.llm.{Llm, TestLlm}
 import com.salesforce.spearhead.evalon.model.*
@@ -116,6 +118,23 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
       5.seconds
     )
     assert(captured == """{"k":"v"}""")
+  }
+
+  test("the kickoff reaches SimpleAgent as a turn from system") {
+    import scala.concurrent.ExecutionContext.Implicits.global
+
+    var captured: List[(String, String)] = Nil
+    val simple: SimpleAgent = (_, history, _) =>
+      captured = history.asScala.toList.map(t => (t.getSender, t.getContent))
+      CompletableFuture.completedFuture(AgentReply.end())
+    val agent = SimpleAgent.toAgent(simple, "agent")
+    Await.result(
+      agent.step(
+        AgentStep(List(HistoryEntry.Kickoff("chat")), Nil, "chat", addressed = true, name = "agent")
+      ),
+      5.seconds
+    )
+    assert(captured == List(("system", Participant.KickoffMessage.content)))
   }
 
   test("invalid AgentReply trace fails the step") {
@@ -454,8 +473,9 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
   }
 
   test("a participant named system is rejected, so its messages can't pass for the kickoff") {
-    // The kickoff reaches the agent as a turn from "system". An agent named system would take the
-    // kickoff for its own turn, and any participant named system could fake one.
+    // Where a history is shown to a model as text, the kickoff is a line from "system". An agent
+    // named system would take the kickoff for its own turn, and a participant named system could
+    // fake one.
     List("evaluated", "simulated").foreach { kind =>
       val other = if kind == "evaluated" then "simulated" else "evaluated"
       val loaded = loadYaml(s"""

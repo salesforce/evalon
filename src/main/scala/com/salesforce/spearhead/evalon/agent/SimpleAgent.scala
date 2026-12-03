@@ -30,6 +30,7 @@ import io.circe.Json
 import io.circe.parser.parse
 import io.circe.syntax.*
 
+import com.salesforce.spearhead.evalon.actor.Participant
 import com.salesforce.spearhead.evalon.model.{Action, HistoryEntry}
 
 /** One conversational turn from the simulator history, without Scala collections or circe. */
@@ -82,8 +83,13 @@ object SimpleAgent:
     new Agent:
       def step(request: AgentStep): Future[Action] =
         val AgentStep(history, events, respondIn, _, _) = request
-        val turns = history.collect { case HistoryEntry.Turn(c, s, content, trace) =>
-          HistoryTurn(c, s, content, Optional.ofNullable(trace.map(_.noSpaces).orNull))
+        // The kickoff stays a turn from the reserved kickoff sender here: a SimpleAgent isn't told
+        // its own name, so it can't mistake the kickoff for its own turn.
+        val turns = history.collect {
+          case HistoryEntry.Turn(c, s, content, trace) =>
+            HistoryTurn(c, s, content, Optional.ofNullable(trace.map(_.noSpaces).orNull))
+          case HistoryEntry.Kickoff(c) =>
+            HistoryTurn(c, Participant.KickoffMessage.sender, Participant.KickoffMessage.content)
         }.asJava
         val eventLines = events.map(e => s"${e.name}: ${e.data.asJson.noSpaces}").asJava
         Try(simpleAgent.step(respondIn, turns, eventLines)) match

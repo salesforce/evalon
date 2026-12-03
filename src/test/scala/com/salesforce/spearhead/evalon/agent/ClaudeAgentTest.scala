@@ -23,6 +23,7 @@ import scala.concurrent.{Await, ExecutionContext, Future}
 import io.circe.Json
 import org.scalatest.funsuite.AnyFunSuite
 
+import com.salesforce.spearhead.evalon.actor.Participant
 import com.salesforce.spearhead.evalon.llm.*
 import com.salesforce.spearhead.evalon.model.*
 
@@ -76,8 +77,10 @@ class ClaudeAgentTest extends AnyFunSuite:
       extends AnthropicClient("http://unused", "unused", backend = null):
     @volatile var lastPrompt: String = ""
     @volatile var lastSystem: String = ""
+    @volatile var lastMessages: List[String] = Nil
     override def createMessage(request: CreateMessageRequest): Future[CreateMessageResponse] =
-      lastPrompt = request.messages.last.hcursor.get[String]("content").getOrElse("")
+      lastMessages = request.messages.map(_.hcursor.get[String]("content").getOrElse(""))
+      lastPrompt = lastMessages.last
       lastSystem = request.system
       Future.successful(
         CreateMessageResponse(
@@ -103,6 +106,21 @@ class ClaudeAgentTest extends AnyFunSuite:
     assert(prompt(addressed = true) == """[system]: Respond now in the "chat" conversation.""")
     assert(!prompt(addressed = true).contains(Signals.NoAction))
     assert(prompt(addressed = false).contains(Signals.NoAction))
+  }
+
+  test("the kickoff is shown to the model as the system's opening line") {
+    val client = RecordingClient("Hello!")
+    val agent = ClaudeAgent(Map.empty, client)
+    Await.result(
+      agent.step(
+        AgentStep(List(HistoryEntry.Kickoff("chat")), Nil, "chat", addressed = true, name = "agent")
+      ),
+      5.seconds
+    )
+    assert(
+      client.lastMessages.head == s"[system in chat]: ${Participant.KickoffMessage.content}",
+      client.lastMessages
+    )
   }
 
   test("the model is told which sender in the history is itself, whatever the prompt says") {

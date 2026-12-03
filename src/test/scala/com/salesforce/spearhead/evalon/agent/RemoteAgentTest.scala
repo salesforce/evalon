@@ -39,7 +39,8 @@ class RemoteAgentTest extends AnyFunSuite:
   private def postedBody(
       prompt: RemoteAgent.Prompt,
       addressed: Boolean,
-      name: String = "agent"
+      name: String = "agent",
+      history: List[HistoryEntry] = Nil
   ): Json =
     @volatile var body = Option.empty[String]
     val backend = BackendStub.asynchronousFuture.whenAnyRequest.thenRespondF { request =>
@@ -49,7 +50,7 @@ class RemoteAgentTest extends AnyFunSuite:
       scala.concurrent.Future.successful(ResponseStub.adjust(endResponse))
     }
     val agent = RemoteAgent("http://agent.test", backend, prompt)
-    val step = AgentStep(Nil, Nil, respondIn = "chat", addressed = addressed, name = name)
+    val step = AgentStep(history, Nil, respondIn = "chat", addressed = addressed, name = name)
     assert(Await.result(agent.step(step), 5.seconds) == Action.End)
     parse(body.getOrElse(fail("no request body"))).fold(e => fail(e.getMessage), identity)
 
@@ -64,6 +65,18 @@ class RemoteAgentTest extends AnyFunSuite:
     // The agent's turns carry the evaluated participant's name as sender, whatever it is.
     val json = postedBody(RemoteAgent.Prompt(), addressed = true, name = "concierge")
     assert(json.hcursor.get[String]("name") == Right("concierge"), json)
+  }
+
+  test("the kickoff is sent as an entry of its own type, not as a turn") {
+    // A server tells the kickoff apart by type, not by a sender name a participant could share.
+    val history = List(
+      HistoryEntry.Kickoff("chat"),
+      HistoryEntry.Turn("chat", "agent", "Hello, how can I help?")
+    )
+    val json = postedBody(RemoteAgent.Prompt(), addressed = true, history = history)
+    val sent = json.hcursor.get[List[Json]]("history").fold(e => fail(e.getMessage), identity)
+    assert(sent.head == parse("""{"type":"kickoff","conversation":"chat"}""").toOption.get)
+    assert(sent.map(_.as[HistoryEntry]) == history.map(Right(_)), "round-trips")
   }
 
   test("blank prompt fields from a direct caller are omitted, and set ones trimmed") {

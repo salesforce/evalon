@@ -101,13 +101,14 @@ sbt 'set ThisBuild / version := "0.1.0-LOCAL-SNAPSHOT"' publishLocal
 
 Evalon can evaluate agent implementations written in any language by proxying the `Agent` trait over HTTP. To use a remote agent, set an `endpoint:` on the evaluated participant in the scenario YAML — Evalon will construct a `RemoteAgent` instead of `ClaudeAgent`.
 
-The agent server implements one endpoint, `POST /v1/step`. Each request carries the full conversation history (turns and prior tool uses), accumulated system events, the conversation the response should target, whether the agent was addressed, the evaluated participant's name, and its `template`, `persona` and `goal`. Evalon owns history; the server is stateless. The server runs its own tools and reports the trace in the response.
+The agent server implements one endpoint, `POST /v1/step`. Each request carries the full conversation history (turns, prior tool uses and kickoffs), accumulated system events, the conversation the response should target, whether the agent was addressed, the evaluated participant's name, and its `template`, `persona` and `goal`. Evalon owns history; the server is stateless. The server runs its own tools and reports the trace in the response.
 
 Wire format (request):
 ```json
 {
   "protocol_version": "2",
   "history": [
+    {"type": "kickoff", "conversation": "support_chat"},
     {"type": "turn", "conversation": "support_chat", "sender": "end_user", "content": "..."},
     {"type": "turn", "conversation": "support_chat", "sender": "agent", "content": "...", "trace": {"intent": "lookup"}},
     {"type": "tool_use", "conversation": "agent_assist", "interaction": {"call": {...}, "result": {...}}}
@@ -121,7 +122,7 @@ Wire format (request):
   "goal": "..."
 }
 ```
-`addressed` is true when something was said to the agent in its own conversation (a message or the kickoff) since its last step. When it is false, the step was woken only by observed traffic or events such as `all_waiting`, and an empty message (which sends nothing) is a normal answer. Not being addressed doesn't mean nothing needs saying: an assist agent that waits to be addressed may never be, so on an unaddressed step the example server below comments on the newest message from someone else since its own last one, and stays silent when there's none. That rule can miss a message: one that arrived while the server was answering is recorded before its answer, so the server stays silent though something new was said. A real agent should read the whole history. `name` is the evaluated participant's name, the `sender` of the agent's own turns in `history`, whatever the server put in its response's `sender`. A stateless server needs it to tell its own turns from everyone else's. `template`, `persona` and `goal` are omitted when the scenario doesn't set them; what to do with them is the server's choice. `protocol_version` 2 added `addressed`, `name`, `template`, `persona` and `goal`. Version 1 requests, from older Evalon versions, have none of them, so a server that accepts both should treat a missing `addressed` as true. A server must ignore fields it doesn't know.
+`addressed` is true when something was said to the agent in its own conversation (a message or the kickoff) since its last step. When it is false, the step was woken only by observed traffic or events such as `all_waiting`, and an empty message (which sends nothing) is a normal answer. Not being addressed doesn't mean nothing needs saying: an assist agent that waits to be addressed may never be, so on an unaddressed step the example server below comments on the newest message from someone else since its own last one, and stays silent when there's none. That rule can miss a message: one that arrived while the server was answering is recorded before its answer, so the server stays silent though something new was said. A real agent should read the whole history. `name` is the evaluated participant's name, the `sender` of the agent's own turns in `history`, whatever the server put in its response's `sender`. A stateless server needs it to tell its own turns from everyone else's. A `kickoff` entry is Evalon opening `conversation` for the agent, when the agent is its `initiated_by`: nobody's turn, and the agent is expected to speak first. A turn's `trace` is present when its sender attached one, also on messages the agent only observes. `template`, `persona` and `goal` are omitted when the scenario doesn't set them; what to do with them is the server's choice. `protocol_version` 2 added `addressed`, `name`, `template`, `persona`, `goal` and the `kickoff` entry. Version 1 requests, from older Evalon versions, have none of them and send the kickoff as a turn from `system`, so a server that accepts both should treat a missing `addressed` as true. A server must ignore fields it doesn't know, and skip history entries of types it doesn't know.
 
 Wire format (response):
 ```json
@@ -143,7 +144,7 @@ A Java `SimpleAgent` can attach the same generation trace as an optional JSON st
 AgentReply.send(content, objectMapper.writeValueAsString(traceMap));
 ```
 
-A minimal Python server (FastAPI, ~130 lines) lives at [`examples/remote_agent_python/server.py`](examples/remote_agent_python/server.py). With [`uv`](https://github.com/astral-sh/uv) installed:
+A minimal Python server (FastAPI, ~140 lines) lives at [`examples/remote_agent_python/server.py`](examples/remote_agent_python/server.py). With [`uv`](https://github.com/astral-sh/uv) installed:
 
 ```bash
 uv run examples/remote_agent_python/server.py
@@ -156,11 +157,11 @@ Evalon retries 429/5xx responses with exponential backoff (3 retries, 1s base). 
 ### Simulation flow
 
 1. ScenarioRunner spawns all participant and event source actors
-2. Conversations with an `initiated_by` participant kick off: the runner sends that participant a kickoff (a `Kickoff` command, not a message, so no participant can fake one). An evaluated agent sees it as a `system` turn saying the conversation is starting
+2. Conversations with an `initiated_by` participant kick off: the runner sends that participant a kickoff (a `Kickoff` command, not a message, so no participant can fake one). An evaluated agent's history records it as a kickoff entry, not anyone's turn. `ClaudeAgent` shows it to the model as a line from `system` saying the conversation is starting, and a Java `SimpleAgent` gets it as a `HistoryTurn` from `system`
 3. Participants are self-driven. A simulated participant takes a turn whenever something from another participant is newer than its last prompt. It sees all its conversations in one timeline, tagged `[sender in conversation]` with new lines marked, and acts only through tool calls: `send_message(conversation, text)`, any number of times and to any of its conversations, and `end_conversation()`. No tool call means silence; text outside tool calls is never posted. A conversation with an `initiated_by` is offered to others only once its initiator has spoken. An invalid call (unknown conversation, empty text, unknown tool) is retried once, then fails the run. Messages arriving during generation join the timeline and get another turn afterward
 4. Messages are recorded in the transcript and delivered to direct participants (those in the conversation's `between` list)
-5. Observer notifications deliver new messages as events (`ReceiveEvents`) to observing participants
-6. Event sources receive all traffic and may emit additional events
+5. Observers get each new message in the conversations they observe, trace included (`ReceiveObserved`, a command of its own, not an event)
+6. Event sources receive all traffic and may emit additional events. Only event names the source declares in `emits` are delivered; the runner drops and logs any others its LLM returns
 7. Simulation ends when any participant ends the conversation (`end_conversation`, or `[END]` from an evaluated agent), `max_turns` is reached, or the run goes idle: every participant and event source has handled everything sent to it and nothing is in progress. On the first idle the evaluated agent gets an `all_waiting` system event; if the run is idle again with nothing new posted, it ends. The result's `getStopReason` says which (`End`, `MaxTurns`, `Idle`). Each actor reports idle when it starts, and one that has never reported counts as busy, so an event source that can emit without being sent anything (e.g. on a timer) must never report idle, not even at start; such runs end only by `[END]`, `max_turns` or the simulation timeout
 8. The evaluator scores the transcript with **one LLM call per criterion**, then combines weighted scores
 

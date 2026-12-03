@@ -251,14 +251,18 @@ object ScenarioRunner:
           else running(newState)
 
     case (ctx, EventSourceEmission(sourceName, emitted)) =>
-      // An event source's LLM can return any name, so drop the harness's own: an emitted
-      // all_waiting or conversation_message would be indistinguishable from the real signal.
-      val (spoofed, events) = emitted.partition(e => Event.ReservedNames.contains(e.name))
-      if spoofed.nonEmpty then
+      // An event source's LLM can return any name, so keep only what the source declares in
+      // `emits`. That also drops the harness's own names, which validation keeps out of `emits`:
+      // an emitted all_waiting would be indistinguishable from the real signal.
+      val declared = state.scenario.eventSources
+        .find(_.name == sourceName)
+        .fold(Set.empty[String])(_.emits.map(_.event).toSet)
+      val (events, dropped) = emitted.partition(e => declared(e.name))
+      if dropped.nonEmpty then
         ctx.log.warn(
-          "Dropping event(s) with reserved names from event source {}: {}",
+          "Dropping event(s) that event source {} doesn't declare in emits: {}",
           sourceName,
-          spoofed.map(_.name).mkString(", ")
+          dropped.map(_.name).distinct.mkString(", ")
         )
       if events.isEmpty then running(state)
       else
@@ -372,23 +376,13 @@ object ScenarioRunner:
       }
 
       // Notify observers
-      val events = List(
-        Event(
-          Event.ConversationMessage,
-          Map(
-            "conversation" -> conversation.asJson,
-            "sender" -> msg.sender.asJson,
-            "content" -> msg.content.asJson
-          )
-        )
-      )
       val observers = for
         name <- stateAfterDirect.observersOf.getOrElse(conversation, Nil)
         if msg.sender != name
         ref <- stateAfterDirect.participants.get(name)
       yield name -> ref
       val stateAfterObservers = observers.foldLeft(stateAfterDirect) { case (s, (name, ref)) =>
-        deliver(s, name, ref, Participant.ReceiveEvents(events))
+        deliver(s, name, ref, Participant.ReceiveObserved(msg, conversation))
       }
 
       // Feed to event sources

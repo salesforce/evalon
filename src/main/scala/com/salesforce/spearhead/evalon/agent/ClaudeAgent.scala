@@ -23,6 +23,7 @@ import io.circe.*
 import io.circe.syntax.*
 
 import com.salesforce.spearhead.evalon.Settings
+import com.salesforce.spearhead.evalon.actor.Participant
 import com.salesforce.spearhead.evalon.llm.{AnthropicClient, ContentBlock, CreateMessageRequest}
 import com.salesforce.spearhead.evalon.model.*
 import com.salesforce.spearhead.evalon.tool.Tool
@@ -61,6 +62,12 @@ class ClaudeAgent(
         Json.obj(
           "role" -> "user".asJson,
           "content" -> s"[$sender in $conversation]: $content".asJson
+        )
+      case HistoryEntry.Kickoff(conversation) =>
+        val kickoff = Participant.KickoffMessage
+        Json.obj(
+          "role" -> "user".asJson,
+          "content" -> s"[${kickoff.sender} in $conversation]: ${kickoff.content}".asJson
         )
       case HistoryEntry.ToolUse(conversation, interaction) =>
         val resultText = interaction.result.error.getOrElse(interaction.result.result.noSpaces)

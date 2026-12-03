@@ -55,7 +55,18 @@ class ToolUse(BaseModel):
     interaction: ToolInteraction
 
 
-HistoryEntry = Union[Turn, ToolUse]
+class Kickoff(BaseModel):
+    # Added in protocol_version "2": Evalon opening the conversation for us. Nobody's turn.
+    type: Literal["kickoff"]
+    conversation: str
+
+
+class Other(BaseModel):
+    # An entry type this server doesn't know, from a newer Evalon. Skip it; don't reject the step.
+    type: str
+
+
+HistoryEntry = Union[Turn, ToolUse, Kickoff, Other]
 
 
 class Event(BaseModel):
@@ -100,6 +111,9 @@ def step(req: StepRequest):
     # A real agent would use req.template (and persona, goal) as or in its system prompt.
     #
     turns = [e for e in req.history if isinstance(e, Turn)]
+    if req.addressed and not turns:
+        # Only the kickoff so far: we open the conversation.
+        return send("Hello from the remote agent. How can I help?")
     if req.addressed:
         # Someone wrote to us in respond_in: echo their latest message there. Not "the latest
         # since our last message": one that arrived while we were answering is recorded before
