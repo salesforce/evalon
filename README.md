@@ -91,7 +91,7 @@ sbt 'set ThisBuild / version := "0.1.0-LOCAL-SNAPSHOT"' publishLocal
 
 ### Concepts
 
-- **Participants** — `simulated` (LLM-driven), `evaluated` (agent under test; a scenario has exactly one, in exactly one conversation, and may observe others), or `custom` (user code). Simulated participants may set `template` to replace the default role-play prompt (the list of their conversations and the tool instructions are always appended). On the evaluated participant, `template` is the whole system prompt of the built-in `ClaudeAgent` that `sbt run` uses, which otherwise gets a generic customer-support prompt. It can't be combined with `endpoint` yet ([#48](https://github.com/salesforce/evalon/issues/48)), an agent passed to `EvalonRunner` ignores it, and the evaluated participant's `persona` and `goal` aren't read yet ([#47](https://github.com/salesforce/evalon/issues/47)). The prompt needn't say how to stay silent: when a step was woken only by observed traffic or events, not by a message to the agent, `ClaudeAgent` itself tells the model it may reply `[NO_ACTION]`.
+- **Participants** — named by their key, which can't be `system` (the kickoff's sender), `user` or `assistant` (LLM API roles). Each is `simulated` (LLM-driven), `evaluated` (agent under test; a scenario has exactly one, in exactly one conversation, and may observe others), or `custom` (user code). Simulated participants may set `template` to replace the default role-play prompt (the list of their conversations and the tool instructions are always appended). On the evaluated participant, `template` is the whole system prompt of the built-in `ClaudeAgent` that `sbt run` uses, which otherwise gets a generic customer-support prompt. With `endpoint`, the remote agent receives `template`, `persona` and `goal` instead (see below). An agent passed to `EvalonRunner` ignores them, and the built-in agent doesn't read `persona` and `goal` yet ([#47](https://github.com/salesforce/evalon/issues/47)). The prompt needn't say how to stay silent: when a step was woken only by observed traffic or events, not by a message to the agent, `ClaudeAgent` itself tells the model it may reply `[NO_ACTION]`.
 - **Conversations** — channels between declared participants, each with a unique name (not shared with an event source either), and an optional initiator, who must be one of them
 - **Observations** — allow a participant to observe messages in conversations it's not directly part of, or the events an event source emits. The observer and every name under `observes` must exist, or the scenario doesn't load (currently only `EvaluatedAgent` reacts to observed events; `SimulatedParticipant` ignores them — support will be added when a scenario needs it)
 - **Event sources** — actors that observe all simulation traffic and emit derived events (⚠️ experimental: `custom` source type is not wired up, dedup of repeated emissions is not handled, and no shipped scenario exercises this path yet)
@@ -101,21 +101,27 @@ sbt 'set ThisBuild / version := "0.1.0-LOCAL-SNAPSHOT"' publishLocal
 
 Evalon can evaluate agent implementations written in any language by proxying the `Agent` trait over HTTP. To use a remote agent, set an `endpoint:` on the evaluated participant in the scenario YAML — Evalon will construct a `RemoteAgent` instead of `ClaudeAgent`.
 
-The agent server implements one endpoint, `POST /v1/step`. Each request carries the full conversation history (turns and prior tool uses), accumulated system events, and the conversation the response should target. Evalon owns history; the server is stateless. The server runs its own tools and reports the trace in the response.
+The agent server implements one endpoint, `POST /v1/step`. Each request carries the full conversation history (turns and prior tool uses), accumulated system events, the conversation the response should target, whether the agent was addressed, the evaluated participant's name, and its `template`, `persona` and `goal`. Evalon owns history; the server is stateless. The server runs its own tools and reports the trace in the response.
 
 Wire format (request):
 ```json
 {
-  "protocol_version": "1",
+  "protocol_version": "2",
   "history": [
     {"type": "turn", "conversation": "support_chat", "sender": "end_user", "content": "..."},
     {"type": "turn", "conversation": "support_chat", "sender": "agent", "content": "...", "trace": {"intent": "lookup"}},
     {"type": "tool_use", "conversation": "agent_assist", "interaction": {"call": {...}, "result": {...}}}
   ],
   "events": [{"name": "case_created", "data": {...}}],
-  "respond_in": "support_chat"
+  "respond_in": "support_chat",
+  "addressed": true,
+  "name": "agent",
+  "template": "You are an AI assistant helping a support representative...",
+  "persona": "...",
+  "goal": "..."
 }
 ```
+`addressed` is true when something was said to the agent in its own conversation (a message or the kickoff) since its last step. When it is false, the step was woken only by observed traffic or events such as `all_waiting`, and an empty message (which sends nothing) is a normal answer. Not being addressed doesn't mean nothing needs saying: an assist agent that waits to be addressed may never be, so on an unaddressed step the example server below comments on the newest message from someone else since its own last one, and stays silent when there's none. That rule can miss a message: one that arrived while the server was answering is recorded before its answer, so the server stays silent though something new was said. A real agent should read the whole history. `name` is the evaluated participant's name, the `sender` of the agent's own turns in `history`, whatever the server put in its response's `sender`. A stateless server needs it to tell its own turns from everyone else's. `template`, `persona` and `goal` are omitted when the scenario doesn't set them; what to do with them is the server's choice. `protocol_version` 2 added `addressed`, `name`, `template`, `persona` and `goal`. Version 1 requests, from older Evalon versions, have none of them, so a server that accepts both should treat a missing `addressed` as true. A server must ignore fields it doesn't know.
 
 Wire format (response):
 ```json
@@ -137,7 +143,7 @@ A Java `SimpleAgent` can attach the same generation trace as an optional JSON st
 AgentReply.send(content, objectMapper.writeValueAsString(traceMap));
 ```
 
-A minimal Python server (FastAPI, ~70 lines) lives at [`examples/remote_agent_python/server.py`](examples/remote_agent_python/server.py). With [`uv`](https://github.com/astral-sh/uv) installed:
+A minimal Python server (FastAPI, ~130 lines) lives at [`examples/remote_agent_python/server.py`](examples/remote_agent_python/server.py). With [`uv`](https://github.com/astral-sh/uv) installed:
 
 ```bash
 uv run examples/remote_agent_python/server.py
@@ -191,7 +197,7 @@ participants:
     # examples/remote_agent_python/server.py). Without this, evaluation uses ClaudeAgent.
     # endpoint: http://localhost:8080
     # Optional: the ClaudeAgent system prompt, e.g. for an agent that coaches a representative
-    # instead of talking to the customer. Not allowed with `endpoint` yet.
+    # instead of talking to the customer. With `endpoint`, it's sent to the remote agent.
     # template: |
     #   You are an AI assistant helping a support representative in real time.
 

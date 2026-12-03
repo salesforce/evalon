@@ -34,12 +34,15 @@ import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry}
  *   whether something was said to the agent in its own conversation (a message or the kickoff)
  *   since its last step. When it wasn't, the step was woken only by observed traffic or events, and
  *   saying nothing (an empty send) is a normal answer. What to do with it is the agent's choice.
+ * @param name
+ *   the evaluated participant's name: the sender of the agent's own turns in `history`
  */
 final case class AgentStep(
     history: List[HistoryEntry],
     events: List[Event],
     respondIn: String,
-    addressed: Boolean
+    addressed: Boolean,
+    name: String
 )
 
 /**

@@ -23,18 +23,20 @@ import io.circe.parser.*
 import io.circe.syntax.*
 import sttp.client4.*
 
-import com.salesforce.spearhead.evalon.model.Action
+import com.salesforce.spearhead.evalon.model.{Action, ParticipantConfig, Text}
 
 /**
  * Proxies the Agent trait over HTTP to a remote implementation in any language.
  *
  * Stateless: every `step` call serializes the full history + events + target conversation and POSTs
  * to the configured endpoint. No internal buffers. The remote server runs its own tools and returns
- * the resulting action plus the tool trace.
+ * the resulting action plus the tool trace. `prompt` is the evaluated participant's prompt fields,
+ * sent with every step; what to do with them is the server's choice.
  */
 class RemoteAgent(
     endpoint: String,
-    backend: Backend[Future]
+    backend: Backend[Future],
+    prompt: RemoteAgent.Prompt = RemoteAgent.Prompt()
 )(using ec: ExecutionContext)
     extends Agent:
 
@@ -42,13 +44,15 @@ class RemoteAgent(
   private val maxRetries = 3
   private val baseDelayMs = 1000
 
-  // `addressed` isn't sent yet: it belongs with the protocol change in #48.
   override def step(request: AgentStep): Future[Action] =
     val body = StepRequest(
       protocolVersion = StepRequest.currentVersion,
       history = request.history,
       events = request.events,
-      respondIn = request.respondIn
+      respondIn = request.respondIn,
+      addressed = request.addressed,
+      name = request.name,
+      prompt = prompt
     )
     sendWithRetry(body.asJson.noSpaces)
 
@@ -82,3 +86,23 @@ class RemoteAgent(
               RuntimeException(s"Remote agent error (${response.code}): $errorBody")
             )
       }
+
+object RemoteAgent:
+
+  /**
+   * The evaluated participant's prompt fields. A blank field is sent as unset, and a set one is
+   * trimmed, however the Prompt was built.
+   */
+  final case class Prompt(
+      template: Option[String] = None,
+      persona: Option[String] = None,
+      goal: Option[String] = None
+  )
+
+  object Prompt:
+    def of(config: ParticipantConfig): Prompt =
+      Prompt(
+        template = Text.present(config.template),
+        persona = Text.present(Some(config.persona)),
+        goal = Text.present(Some(config.goal))
+      )

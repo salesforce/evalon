@@ -41,7 +41,8 @@ class EvaluatedAgentTest extends AnyFunSuite with BeforeAndAfterAll:
       history: List[HistoryEntry],
       events: List[Event],
       respondIn: String,
-      addressed: Boolean
+      addressed: Boolean,
+      name: String
   ):
     val reply: Promise[Action] = Promise()
 
@@ -49,7 +50,13 @@ class EvaluatedAgentTest extends AnyFunSuite with BeforeAndAfterAll:
   private class ControlledAgent extends Agent:
     val calls = LinkedBlockingQueue[StepCall]()
     def step(request: AgentStep): Future[Action] =
-      val call = StepCall(request.history, request.events, request.respondIn, request.addressed)
+      val call = StepCall(
+        request.history,
+        request.events,
+        request.respondIn,
+        request.addressed,
+        request.name
+      )
       calls.put(call)
       call.reply.future
 
@@ -144,6 +151,8 @@ class EvaluatedAgentTest extends AnyFunSuite with BeforeAndAfterAll:
 
     actor ! Participant.ReceiveMessage(Message("user", "continue"), "assist")
     val next = agent.nextCall()
+    // The step names the sender of the agent's own turns, so a stateless agent can find them.
+    assert(next.name == "assistant")
     assert(
       next.history == List(
         HistoryEntry.Turn("assist", "user", "hello", None),

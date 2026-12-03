@@ -20,31 +20,48 @@ package com.salesforce.spearhead.evalon.agent
 import io.circe.*
 import io.circe.syntax.*
 
-import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry}
+import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry, Text}
 
 /**
  * Wire format for `POST /v1/step`.
  *
- * Mirrors the in-process `AgentStep` (without `addressed` yet, see #48) with a `protocol_version`
- * field for future-proofing.
+ * Mirrors the in-process `AgentStep`, plus the evaluated participant's prompt fields and a
+ * `protocol_version`. The prompt fields are omitted when unset; `addressed` and `name` are always
+ * sent. `name` is the sender of the agent's own turns in `history`, so a stateless server can tell
+ * them apart from everyone else's.
+ *
+ * Version 2 added `addressed`, `name`, `template`, `persona` and `goal`. A version 1 request has
+ * none of them, so a server that accepts both should read a missing `addressed` as true. A server
+ * must ignore fields it doesn't know.
  */
 case class StepRequest(
     protocolVersion: String,
     history: List[HistoryEntry],
     events: List[Event],
-    respondIn: String
+    respondIn: String,
+    addressed: Boolean,
+    name: String,
+    prompt: RemoteAgent.Prompt = RemoteAgent.Prompt()
 )
 
 object StepRequest:
-  val currentVersion: String = "1"
+  val currentVersion: String = "2"
 
   given Encoder[StepRequest] = Encoder.instance { r =>
-    Json.obj(
-      "protocol_version" -> r.protocolVersion.asJson,
-      "history" -> r.history.asJson,
-      "events" -> r.events.asJson,
-      "respond_in" -> r.respondIn.asJson
-    )
+    Json
+      .obj(
+        "protocol_version" -> r.protocolVersion.asJson,
+        "history" -> r.history.asJson,
+        "events" -> r.events.asJson,
+        "respond_in" -> r.respondIn.asJson,
+        "addressed" -> r.addressed.asJson,
+        "name" -> r.name.asJson,
+        // Read here, not only in Prompt.of: a caller can build a Prompt with blank fields.
+        "template" -> Text.present(r.prompt.template).asJson,
+        "persona" -> Text.present(r.prompt.persona).asJson,
+        "goal" -> Text.present(r.prompt.goal).asJson
+      )
+      .dropNullValues
   }
 
 case class StepResponse(action: Action)

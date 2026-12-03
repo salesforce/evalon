@@ -20,6 +20,10 @@ project/metals.sbt
 # Scala CLI (created next to sources when Metals/scala-cli type-checks files)
 .scala-build/
 
+# Python (examples/remote_agent_python)
+__pycache__/
+*.pyc
+
 # Environment secrets
 .env
 

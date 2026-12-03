@@ -68,30 +68,60 @@ class StepRequest(BaseModel):
     history: list[HistoryEntry]
     events: list[Event]
     respond_in: str
+    # Added in protocol_version "2". False when the step was woken only by observed traffic or
+    # events (such as all_waiting), not by a message to the agent. A version "1" request doesn't
+    # have it, hence the default.
+    addressed: bool = True
+    # Added in "2": the evaluated participant's name, the sender of our own turns in history.
+    # Version "1" had no such field, and the agent was usually called "agent".
+    name: str = "agent"
+    # Added in "2": the evaluated participant's prompt fields, each omitted when unset.
+    template: Optional[str] = None
+    persona: Optional[str] = None
+    goal: Optional[str] = None
+
+
+def send(content: str) -> dict:
+    # An empty message sends nothing.
+    return {
+        "action": {
+            "type": "send",
+            # Evalon sets the sender to the evaluated participant's name, whatever we put here.
+            "message": {"sender": "agent", "content": content},
+            "tool_interactions": [],
+        }
+    }
 
 
 @app.post("/v1/step")
 def step(req: StepRequest):
     # Look at req.history (a mix of Turn and ToolUse entries) and req.events.
     # Decide what to say in req.respond_in. Run any tools yourself; report them in tool_interactions.
-    last_user_message = next(
-        (
-            e.content
-            for e in reversed(req.history)
-            if isinstance(e, Turn) and e.sender != "agent"
-        ),
-        "(no prior message)",
-    )
-    return {
-        "action": {
-            "type": "send",
-            "message": {
-                "sender": "agent",
-                "content": f"Echo from remote agent: {last_user_message}",
-            },
-            "tool_interactions": [],
-        }
-    }
+    # A real agent would use req.template (and persona, goal) as or in its system prompt.
+    #
+    turns = [e for e in req.history if isinstance(e, Turn)]
+    if req.addressed:
+        # Someone wrote to us in respond_in: echo their latest message there. Not "the latest
+        # since our last message": one that arrived while we were answering is recorded before
+        # our answer, so that scan would miss it.
+        said = [t for t in turns if t.conversation == req.respond_in and t.sender != req.name]
+        last = said[-1].content if said else "(no prior message)"
+        return send(f"Echo from remote agent: {last}")
+    # Not addressed, but there may be something new in a conversation we observe. An assist agent
+    # has to speak up here: if it waited to be addressed, nobody might ever address it. "New"
+    # means said by someone else since our last message, which can miss what arrived while we
+    # were answering. A real agent would read the whole history instead.
+    new = []
+    for t in reversed(turns):
+        if t.sender == req.name:
+            break
+        new.append(t)
+    if new:
+        last = new[0]
+        return send(f"Noticed in {last.conversation}: {last.content}")
+    # Nothing since our last message, e.g. all_waiting after we already answered, or a message
+    # that arrived while we were answering (see above): stay silent.
+    return send("")
 
 
 if __name__ == "__main__":

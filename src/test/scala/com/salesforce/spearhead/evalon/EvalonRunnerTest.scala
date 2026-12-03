@@ -74,7 +74,10 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
         CompletableFuture.completedFuture(AgentReply.send("hello", """{"intent":"greet"}""")),
       "agent"
     )
-    Await.result(agent.step(AgentStep(Nil, Nil, "chat", addressed = true)), 5.seconds) match
+    Await.result(
+      agent.step(AgentStep(Nil, Nil, "chat", addressed = true, name = "agent")),
+      5.seconds
+    ) match
       case Action.Send(msg, _) =>
         assert(msg.content == "hello")
         assert(msg.trace.contains(Json.obj("intent" -> "greet".asJson)))
@@ -108,7 +111,10 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     val history = List(
       HistoryEntry.Turn("chat", "end_user", "hi", Some(Json.obj("k" -> Json.fromString("v"))))
     )
-    Await.result(agent.step(AgentStep(history, Nil, "chat", addressed = true)), 5.seconds)
+    Await.result(
+      agent.step(AgentStep(history, Nil, "chat", addressed = true, name = "agent")),
+      5.seconds
+    )
     assert(captured == """{"k":"v"}""")
   }
 
@@ -120,7 +126,10 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
       "agent"
     )
     intercept[IllegalArgumentException] {
-      Await.result(agent.step(AgentStep(Nil, Nil, "chat", addressed = true)), 5.seconds)
+      Await.result(
+        agent.step(AgentStep(Nil, Nil, "chat", addressed = true, name = "agent")),
+        5.seconds
+      )
     }
   }
 
@@ -444,6 +453,50 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     assert(ex.getMessage.contains("only one evaluated participant"))
   }
 
+  test("a participant named system is rejected, so its messages can't pass for the kickoff") {
+    // The kickoff reaches the agent as a turn from "system". An agent named system would take the
+    // kickoff for its own turn, and any participant named system could fake one.
+    List("evaluated", "simulated").foreach { kind =>
+      val other = if kind == "evaluated" then "simulated" else "evaluated"
+      val loaded = loadYaml(s"""
+        |name: reserved-system
+        |description: d
+        |participants:
+        |  system:
+        |    type: $kind
+        |  end_user:
+        |    type: $other
+        |conversations:
+        |  - name: chat
+        |    between: [end_user, system]
+        |    initiated_by: end_user
+        |$criteriaYaml""")
+      assert(loaded.left.exists(_.contains("'system' (the sender of the kickoff)")), (kind, loaded))
+    }
+  }
+
+  test("reserved participant names are rejected in a scenario built in code too") {
+    val base = scenario("reserved-direct")
+    List("system", "user", "assistant").foreach { reserved =>
+      val s = base.copy(
+        participants = base.participants
+          .removed("agent")
+          .updated(
+            reserved,
+            ParticipantConfig(reserved, ParticipantType.Evaluated)
+          ),
+        conversations =
+          List(ConversationConfig("chat", List("end_user", reserved), Some("end_user")))
+      )
+      val agent: SimpleAgent = (_, _, _) => CompletableFuture.completedFuture(AgentReply.end())
+      val ex = intercept[IllegalArgumentException] {
+        evalon.runSimple(s, agent, judgeAndChatLlm, failFastOptions)
+      }
+      assert(ex.getMessage.contains(s"'$reserved'"), ex.getMessage)
+      assert(ex.getMessage.contains("reserved for the harness"), ex.getMessage)
+    }
+  }
+
   test("an event source declaring a reserved event name is rejected at run") {
     val source = EventSourceConfig(
       "case_events",
@@ -514,40 +567,26 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     paths.foreach(path => assert(ScenarioLoader.load(path).map(_ => ()) == Right(()), path))
   }
 
-  test("an evaluated participant with both template and endpoint is rejected at load") {
-    // A remote agent doesn't receive the template (#48), so it would be silently ignored.
-    def agentYaml(fields: String) = """
+  test("an evaluated participant may set template with endpoint, now that remote agents get it") {
+    // Rejected while a remote agent didn't receive the template (#48).
+    val loaded = loadYaml("""
       |name: template-and-endpoint
-      |description: a prompt a remote agent never sees
+      |description: a prompt for a remote agent
       |participants:
       |  end_user:
       |    type: simulated
       |  agent:
       |    type: evaluated
-      |""" + fields + """
+      |    endpoint: http://localhost:8080
+      |    template: You are the hotel's agent.
       |conversations:
       |  - name: chat
       |    between: [end_user, agent]
       |    initiated_by: end_user
-      |""" + criteriaYaml
-    val both = loadYaml(agentYaml("""
-      |    endpoint: http://localhost:8080
-      |    template: You are the hotel's agent."""))
-    assert(both.left.exists(_.contains("both `template` and `endpoint`")), both)
-    assert(both.left.exists(_.contains("issues/48")), both)
-
-    List(
-      """
-      |    endpoint: http://localhost:8080""",
-      """
-      |    template: You are the hotel's agent.""",
-      """
-      |    endpoint: http://localhost:8080
-      |    template: "  """"
-    ).foreach { fields =>
-      val one = loadYaml(agentYaml(fields))
-      assert(one.isRight, (fields, one))
-    }
+      |""" + criteriaYaml)
+    assert(
+      loaded.map(_.participants("agent").template) == Right(Some("You are the hotel's agent."))
+    )
   }
 
   test("a participant text field that isn't text is rejected at load, not dropped") {

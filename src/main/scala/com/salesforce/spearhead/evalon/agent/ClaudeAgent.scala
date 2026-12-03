@@ -55,7 +55,7 @@ class ClaudeAgent(
   }.toList
 
   override def step(request: AgentStep): Future[Action] =
-    val AgentStep(history, events, respondIn, addressed) = request
+    val AgentStep(history, events, respondIn, addressed, _) = request
     val baseMessages = history.map {
       case HistoryEntry.Turn(conversation, sender, content, _) =>
         Json.obj(
