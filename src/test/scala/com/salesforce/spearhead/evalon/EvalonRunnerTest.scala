@@ -27,7 +27,7 @@ import scala.concurrent.{Await, Future}
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 
-import com.salesforce.spearhead.evalon.agent.{Agent, AgentReply, SimpleAgent}
+import com.salesforce.spearhead.evalon.agent.{Agent, AgentReply, AgentStep, SimpleAgent}
 import com.salesforce.spearhead.evalon.llm.{Llm, TestLlm}
 import com.salesforce.spearhead.evalon.model.*
 import com.salesforce.spearhead.evalon.scenario.ScenarioLoader
@@ -74,7 +74,7 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
         CompletableFuture.completedFuture(AgentReply.send("hello", """{"intent":"greet"}""")),
       "agent"
     )
-    Await.result(agent.step(Nil, Nil, "chat"), 5.seconds) match
+    Await.result(agent.step(AgentStep(Nil, Nil, "chat", addressed = true)), 5.seconds) match
       case Action.Send(msg, _) =>
         assert(msg.content == "hello")
         assert(msg.trace.contains(Json.obj("intent" -> "greet".asJson)))
@@ -108,7 +108,7 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     val history = List(
       HistoryEntry.Turn("chat", "end_user", "hi", Some(Json.obj("k" -> Json.fromString("v"))))
     )
-    Await.result(agent.step(history, Nil, "chat"), 5.seconds)
+    Await.result(agent.step(AgentStep(history, Nil, "chat", addressed = true)), 5.seconds)
     assert(captured == """{"k":"v"}""")
   }
 
@@ -120,7 +120,7 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
       "agent"
     )
     intercept[IllegalArgumentException] {
-      Await.result(agent.step(Nil, Nil, "chat"), 5.seconds)
+      Await.result(agent.step(AgentStep(Nil, Nil, "chat", addressed = true)), 5.seconds)
     }
   }
 
@@ -182,8 +182,8 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     val histories = new java.util.concurrent.ConcurrentLinkedQueue[List[HistoryEntry]]()
     val calls = new AtomicInteger()
     val agent = new Agent:
-      def step(h: List[HistoryEntry], e: List[Event], r: String): Future[Action] =
-        histories.add(h)
+      def step(request: AgentStep): Future[Action] =
+        histories.add(request.history)
         Future.successful(
           if calls.getAndIncrement() == 0 then Action.send("remote-bot", "unique answer")
           else Action.End
@@ -252,7 +252,7 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
   // is by-name, so it can throw synchronously or return null before yielding a Future.
   private def rawAgent(body: => Future[Action]): Agent =
     new Agent:
-      def step(h: List[HistoryEntry], e: List[Event], r: String): Future[Action] = body
+      def step(request: AgentStep): Future[Action] = body
 
   test("a raw agent whose step throws synchronously fails the run") {
     // The throw happens before a Future exists, so pipeToSelf never sees it. It must still be
@@ -512,6 +512,149 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     val paths = Files.list(Path.of("scenarios")).iterator.asScala.toList.sorted
     assert(paths.nonEmpty)
     paths.foreach(path => assert(ScenarioLoader.load(path).map(_ => ()) == Right(()), path))
+  }
+
+  test("an evaluated participant with both template and endpoint is rejected at load") {
+    // A remote agent doesn't receive the template (#48), so it would be silently ignored.
+    def agentYaml(fields: String) = """
+      |name: template-and-endpoint
+      |description: a prompt a remote agent never sees
+      |participants:
+      |  end_user:
+      |    type: simulated
+      |  agent:
+      |    type: evaluated
+      |""" + fields + """
+      |conversations:
+      |  - name: chat
+      |    between: [end_user, agent]
+      |    initiated_by: end_user
+      |""" + criteriaYaml
+    val both = loadYaml(agentYaml("""
+      |    endpoint: http://localhost:8080
+      |    template: You are the hotel's agent."""))
+    assert(both.left.exists(_.contains("both `template` and `endpoint`")), both)
+    assert(both.left.exists(_.contains("issues/48")), both)
+
+    List(
+      """
+      |    endpoint: http://localhost:8080""",
+      """
+      |    template: You are the hotel's agent.""",
+      """
+      |    endpoint: http://localhost:8080
+      |    template: "  """"
+    ).foreach { fields =>
+      val one = loadYaml(agentYaml(fields))
+      assert(one.isRight, (fields, one))
+    }
+  }
+
+  test("a participant text field that isn't text is rejected at load, not dropped") {
+    // Read leniently, a list or a number decoded as no value: a malformed template silently gave
+    // the agent the generic prompt, and a malformed endpoint silently ran the built-in agent.
+    def withAgentField(field: String) = """
+      |name: malformed-field
+      |description: a field that isn't text
+      |participants:
+      |  end_user:
+      |    type: simulated
+      |  agent:
+      |    type: evaluated
+      |""" + field + """
+      |conversations:
+      |  - name: chat
+      |    between: [end_user, agent]
+      |    initiated_by: end_user
+      |""" + criteriaYaml
+    List(
+      "template" -> """
+        |    template:
+        |      - You are the hotel's agent.""",
+      "template" -> """
+        |    template: 42""",
+      "template" -> """
+        |    template:
+        |      prompt: You are the hotel's agent.""",
+      "endpoint" -> """
+        |    endpoint: [http://localhost:8080]""",
+      "persona" -> """
+        |    persona: [calm, precise]""",
+      "goal" -> """
+        |    goal: true"""
+    ).foreach { (name, field) =>
+      val result = loadYaml(withAgentField(field))
+      assert(result.left.exists(_.contains(s"`$name`")), (field, result))
+      assert(result.left.exists(_.contains("agent")), (field, result))
+      val hint = if name == "endpoint" then "Write the URL as text" else s"`$name: |`"
+      assert(result.left.exists(_.contains(hint)), (field, result))
+    }
+
+    // An empty value is no value, as before.
+    val empty = loadYaml(withAgentField("""
+      |    template:"""))
+    assert(empty.isRight, empty)
+  }
+
+  test("a quoted empty or blank participant text field is no value, like an empty one") {
+    // `endpoint: ""` used to count as configured: Main built a RemoteAgent for "", and with a
+    // template the scenario was rejected for setting both.
+    val blanks = List("\"\"", "\"   \"", "\"\\u200b\"")
+    def agentYaml(fields: String) = """
+      |name: blank-field
+      |description: a quoted empty value
+      |participants:
+      |  end_user:
+      |    type: simulated
+      |  agent:
+      |    type: evaluated
+      |""" + fields + """
+      |conversations:
+      |  - name: chat
+      |    between: [end_user, agent]
+      |    initiated_by: end_user
+      |""" + criteriaYaml
+    blanks.foreach { blank =>
+      List("endpoint", "template", "persona", "goal").foreach { field =>
+        val loaded = loadYaml(agentYaml(s"\n      |    $field: $blank"))
+        val agent = loaded.fold(e => fail(s"$field: $blank: $e"), _.participants("agent"))
+        assert(agent.endpoint.isEmpty && agent.template.isEmpty, (field, blank, agent))
+        assert(agent.persona.isEmpty && agent.goal.isEmpty, (field, blank, agent))
+      }
+      val withTemplate = loadYaml(agentYaml(s"""
+        |    endpoint: $blank
+        |    template: You are the hotel's agent."""))
+      assert(withTemplate.isRight, (blank, withTemplate))
+    }
+  }
+
+  test("a rejected participant field's value stays out of the error") {
+    // The error reaches stderr and CI logs, and a misplaced endpoint object can hold a credential.
+    val result = loadYaml("""
+      |name: endpoint-object
+      |description: an endpoint written as an object
+      |participants:
+      |  end_user:
+      |    type: simulated
+      |  agent:
+      |    type: evaluated
+      |    endpoint:
+      |      url: http://localhost:8080
+      |      headers:
+      |        Authorization: Bearer sk-test-secret
+      |conversations:
+      |  - name: chat
+      |    between: [end_user, agent]
+      |    initiated_by: end_user
+      |""" + criteriaYaml)
+    val error = result.left.getOrElse(fail(s"expected a load error, got $result"))
+    assert(error.contains("agent") && error.contains("`endpoint`") && error.contains("object"))
+    // A URL isn't prose: the block-scalar hint for templates would be wrong advice here.
+    assert(error.contains("Write the URL as text"), error)
+    assert(!error.contains("block scalar"), error)
+    List("sk-test-secret", "Authorization", "localhost").foreach { part =>
+      assert(!error.contains(part), error)
+    }
   }
 
   test("a scenario with no evaluated participant is rejected at load") {

@@ -25,33 +25,35 @@ import scala.concurrent.{Await, ExecutionContext}
 
 import com.salesforce.spearhead.evalon.agent.{Agent, ClaudeAgent, RemoteAgent}
 import com.salesforce.spearhead.evalon.llm.AnthropicClient
-import com.salesforce.spearhead.evalon.model.{ParticipantType, Signals}
+import com.salesforce.spearhead.evalon.model.{ParticipantType, Scenario, Text}
 import com.salesforce.spearhead.evalon.output.{DatasetWriter, TranscriptPrinter}
 import com.salesforce.spearhead.evalon.scenario.ScenarioLoader
 import com.salesforce.spearhead.evalon.tool.ToolRegistry
 
 object Main:
 
-  private val directSystemPrompt: String =
+  /** The built-in agent's system prompt when the evaluated participant sets no `template`. */
+  val DefaultAgentSystemPrompt: String =
     """You are a helpful customer support agent. You assist customers by looking up information, taking actions on their behalf, and communicating clearly and empathetically.
 
 Use the available tools to help resolve the customer's issue. Always confirm important actions with the customer before and after performing them."""
 
-  private val assistSystemPrompt: String =
-    s"""You are an AI assistant helping a human support representative in real time. You are NOT talking to the customer directly — the representative handles that.
+  /**
+   * The built-in agent's system prompt: the evaluated participant's `template`, or the default.
+   * Remote agents and `EvalonRunner` callers bring their own agent, so this applies only here.
+   */
+  def agentSystemPrompt(scenario: Scenario): String =
+    ScenarioLoader
+      .evaluated(scenario)
+      .toOption
+      .flatMap(agent => Text.present(scenario.participants(agent.name).template))
+      .getOrElse(DefaultAgentSystemPrompt)
 
-Your role:
-- Proactively look up relevant information using tools when you hear the customer's request
-- Provide concise guidance and suggestions to the representative
-- Perform tool actions (lookups, cancellations, rebookings) when appropriate
-- Suggest what the representative should say or do next
-- Flag any policy details or important information the representative should know
-
-Keep your messages brief and actionable. The representative will see your messages and use them to respond to the customer. The representative may also ask you questions for clarification — answer them directly and concisely.
-
-After the representative responds to the customer, you may observe their response. If you notice an error or have additional follow-up, provide it. Otherwise, stay silent.
-
-If you have no useful information, recommendations, or actions to contribute, respond with exactly: ${Signals.NoAction}"""
+  /** The evaluated participant's `endpoint`, if it has one; then a remote agent is evaluated. */
+  def remoteEndpoint(scenario: Scenario): Option[String] =
+    scenario.participants.values
+      .find(_.participantType == ParticipantType.Evaluated)
+      .flatMap(p => Text.present(p.endpoint))
 
   def main(args: Array[String]): Unit =
     val scenarioPath =
@@ -70,15 +72,8 @@ If you have no useful information, recommendations, or actions to contribute, re
 
     val client = AnthropicClient.create()
     val tools = ToolRegistry.build(scenario.context)
-    val hasObservers = scenario.observations.nonEmpty
-    val systemPrompt = if hasObservers then assistSystemPrompt else directSystemPrompt
 
-    val evaluatedEndpoint = scenario.participants.collectFirst {
-      case (_, p) if p.participantType == ParticipantType.Evaluated && p.endpoint.isDefined =>
-        p.endpoint.get
-    }
-
-    val agent: Agent = evaluatedEndpoint match
+    val agent: Agent = remoteEndpoint(scenario) match
       case Some(url) =>
         // Force HTTP/1.1 to avoid upgrade requests that uvicorn rejects
         val httpClient = HttpClient
@@ -89,7 +84,7 @@ If you have no useful information, recommendations, or actions to contribute, re
         println(s"Using remote agent at $url")
         RemoteAgent(url, backend)
       case None =>
-        ClaudeAgent(tools, client, systemPrompt = systemPrompt)
+        ClaudeAgent(tools, client, systemPrompt = agentSystemPrompt(scenario))
 
     val showConv = scenario.conversations.size > 1
     val printer = TranscriptPrinter(showConversation = showConv)

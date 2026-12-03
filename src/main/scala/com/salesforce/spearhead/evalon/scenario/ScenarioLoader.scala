@@ -97,9 +97,22 @@ object ScenarioLoader:
    */
   def validateScenario(scenario: Scenario): Either[String, Unit] =
     for
-      _ <- validateSimulation(scenario)
+      agent <- validateSimulation(scenario)
+      _ <- validateAgentTemplate(scenario, agent)
       _ <- validateEvalCriteria(scenario)
     yield ()
+
+  private def validateAgentTemplate(scenario: Scenario, agent: Evaluated): Either[String, Unit] =
+    // The template is the built-in agent's prompt, and `endpoint` replaces the built-in agent, so
+    // the template would silently do nothing until remote agents receive it.
+    val config = scenario.participants(agent.name)
+    if Text.present(config.endpoint).isDefined && Text.present(config.template).isDefined then
+      Left(
+        s"Evaluated participant ${agent.name} sets both `template` and `endpoint`, but a remote " +
+          "agent doesn't receive the template yet, so it would be ignored. Remove one; see " +
+          "https://github.com/salesforce/evalon/issues/48."
+      )
+    else Right(())
 
   private def validateConversationNames(scenario: Scenario): Either[String, Unit] =
     // The runner routes by conversation name: a message is delivered to every participant in a
@@ -292,16 +305,24 @@ object ScenarioLoader:
                 case "slow" => Some(ResponseSpeed.Slow)
                 case _ => None
               }
-              Right(
-                name -> ParticipantConfig(
-                  name = name,
-                  participantType = pType,
-                  persona = c.downField("persona").as[String].getOrElse(""),
-                  goal = c.downField("goal").as[String].getOrElse(""),
-                  template = c.downField("template").as[String].toOption,
-                  endpoint = c.downField("endpoint").as[String].toOption,
-                  responseSpeed = responseSpeed
+              for
+                persona <- optionalText(c, name, "persona", proseHint("persona"))
+                goal <- optionalText(c, name, "goal", proseHint("goal"))
+                template <- optionalText(c, name, "template", proseHint("template"))
+                endpoint <- optionalText(
+                  c,
+                  name,
+                  "endpoint",
+                  "Write the URL as text, e.g. `endpoint: https://agent.example.com`."
                 )
+              yield name -> ParticipantConfig(
+                name = name,
+                participantType = pType,
+                persona = persona.getOrElse(""),
+                goal = goal.getOrElse(""),
+                template = template,
+                endpoint = endpoint,
+                responseSpeed = responseSpeed
               )
           }
           results.foldLeft(
@@ -315,6 +336,33 @@ object ScenarioLoader:
             case (Right(acc), Right(pair)) => Right(acc + pair)
           }
         }
+
+  /**
+   * A participant's text field: absent, empty or blank (see [[Text.isBlank]]), quoted or not, is no
+   * value, but anything else that isn't text is an error. Read leniently, a template written as a
+   * list would be dropped, and the agent would silently get the default prompt. Read literally,
+   * `endpoint: ""` would count as configured and point the run at no server.
+   */
+  private def optionalText(
+      c: HCursor,
+      participant: String,
+      field: String,
+      hint: String
+  ): Either[String, Option[String]] =
+    c.downField(field).focus match
+      case None => Right(None)
+      case Some(json) if json.isNull => Right(None)
+      case Some(json) =>
+        // The value stays out of the error: it reaches stderr and CI logs, and a misplaced
+        // object (an endpoint with headers, say) can hold a credential.
+        json.asString
+          .map(text => Option.unless(Text.isBlank(text))(text))
+          .toRight(
+            s"Participant $participant's `$field` must be text, got ${json.name.toLowerCase}. $hint"
+          )
+
+  private def proseHint(field: String) =
+    s"For several lines, use a block scalar (`$field: |`)."
 
   private def decodeConversations(cursor: ACursor): Either[String, List[ConversationConfig]] =
     cursor.focus match

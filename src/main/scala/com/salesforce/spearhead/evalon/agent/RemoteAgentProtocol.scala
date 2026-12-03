@@ -25,8 +25,8 @@ import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry}
 /**
  * Wire format for `POST /v1/step`.
  *
- * Mirrors the in-process `Agent.step(history, events, respondIn)` signature with a
- * `protocol_version` field for future-proofing.
+ * Mirrors the in-process `AgentStep` (without `addressed` yet, see #48) with a `protocol_version`
+ * field for future-proofing.
  */
 case class StepRequest(
     protocolVersion: String,

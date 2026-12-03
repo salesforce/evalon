@@ -54,7 +54,7 @@ class ClaudeAgentTest extends AnyFunSuite:
     )
 
     val action =
-      Await.result(agent.step(history = Nil, events = Nil, respondIn = "chat"), 5.seconds)
+      Await.result(agent.step(AgentStep(Nil, Nil, "chat", addressed = true)), 5.seconds)
 
     val expected = "Reached the maximum of 2 tool-use rounds without completing the request."
     action match
@@ -64,4 +64,60 @@ class ClaudeAgentTest extends AnyFunSuite:
         assert(toolTrace.size == 2) // one (tool-not-found) interaction per round before exhaustion
       case other =>
         fail(s"expected Action.Send, got $other")
+  }
+
+  /** A client that answers with `reply` and records each request's last message. */
+  private class RecordingClient(reply: String)
+      extends AnthropicClient("http://unused", "unused", backend = null):
+    @volatile var lastPrompt: String = ""
+    override def createMessage(request: CreateMessageRequest): Future[CreateMessageResponse] =
+      lastPrompt = request.messages.last.hcursor.get[String]("content").getOrElse("")
+      Future.successful(
+        CreateMessageResponse(
+          id = "resp",
+          content = List(ContentBlock.TextBlock(reply)),
+          stopReason = "end_turn",
+          usage = Usage(0, 0)
+        )
+      )
+
+  private val history = List(HistoryEntry.Turn("chat", "end_user", "My flight is delayed"))
+
+  test("an addressed step must be answered; only an unaddressed one offers [NO_ACTION]") {
+    val client = RecordingClient("I can help with that.")
+    val agent = ClaudeAgent(Map.empty, client)
+    def prompt(addressed: Boolean) =
+      Await.result(agent.step(AgentStep(history, Nil, "chat", addressed)), 5.seconds)
+      client.lastPrompt
+
+    assert(prompt(addressed = true) == """[system]: Respond now in the "chat" conversation.""")
+    assert(!prompt(addressed = true).contains(Signals.NoAction))
+    assert(prompt(addressed = false).contains(Signals.NoAction))
+  }
+
+  test("[NO_ACTION] on an unaddressed step sends nothing") {
+    val agent = ClaudeAgent(Map.empty, RecordingClient(Signals.NoAction))
+    val events = List(Event(Event.AllWaiting, Map.empty))
+    Await.result(agent.step(AgentStep(history, events, "chat", addressed = false)), 5.seconds) match
+      case Action.Send(message, _) => assert(message.content.isEmpty)
+      case other => fail(s"expected an empty send, got $other")
+  }
+
+  test("an unaddressed step with no history offers [NO_ACTION], not an invitation to begin") {
+    // A scenario with no initiator reaches all_waiting before anyone has spoken; a source event can
+    // also arrive first. Neither asks the agent to open the conversation.
+    val client = RecordingClient(Signals.NoAction)
+    val agent = ClaudeAgent(Map.empty, client)
+    List(
+      Event(Event.AllWaiting, Map.empty),
+      Event("flight_status", Map("delay" -> Json.fromInt(90)))
+    ).foreach { event =>
+      val action =
+        Await.result(agent.step(AgentStep(Nil, List(event), "chat", addressed = false)), 5.seconds)
+      assert(client.lastPrompt.contains(Signals.NoAction), (event, client.lastPrompt))
+      assert(!client.lastPrompt.contains("Please begin"), (event, client.lastPrompt))
+      action match
+        case Action.Send(message, _) => assert(message.content.isEmpty, event)
+        case other => fail(s"expected an empty send, got $other")
+    }
   }

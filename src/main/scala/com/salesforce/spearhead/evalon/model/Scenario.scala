@@ -86,6 +86,13 @@ object Text:
         Character.getType(c) == Character.FORMAT
     )
 
+  /**
+   * An optional text field's value, trimmed, or `None` if it is absent or blank. The loader already
+   * drops blank values, but a scenario built in code doesn't go through it, so every reader of an
+   * optional field goes through this.
+   */
+  def present(value: Option[String]): Option[String] = value.filterNot(isBlank).map(_.trim)
+
 case class Scenario(
     name: String,
     description: String,

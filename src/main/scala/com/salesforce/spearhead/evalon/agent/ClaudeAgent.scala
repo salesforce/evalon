@@ -31,6 +31,10 @@ import com.salesforce.spearhead.evalon.tool.Tool
  * Sample agent powered by Claude with tool use. Stateless across `step` calls — the simulator
  * passes the conversation history each time. Tool-use rounds inside a single step accumulate state
  * locally.
+ *
+ * On a step that isn't addressed (see [[AgentStep]]), the closing instruction lets the model reply
+ * [[Signals.NoAction]] to say nothing. The rule comes from here, not from `systemPrompt`, so a
+ * prompt never needs to mention it.
  */
 class ClaudeAgent(
     tools: Map[String, Tool],
@@ -50,11 +54,8 @@ class ClaudeAgent(
     )
   }.toList
 
-  override def step(
-      history: List[HistoryEntry],
-      events: List[Event],
-      respondIn: String
-  ): Future[Action] =
+  override def step(request: AgentStep): Future[Action] =
+    val AgentStep(history, events, respondIn, addressed) = request
     val baseMessages = history.map {
       case HistoryEntry.Turn(conversation, sender, content, _) =>
         Json.obj(
@@ -81,10 +82,15 @@ class ClaudeAgent(
           }
           .mkString("\n") + "\n\n"
 
+    // An addressed step has history: the kickoff reaches the agent as a turn. An unaddressed one
+    // may not (all_waiting in a scenario with no initiator), and isn't an invitation to begin.
     val nudge =
-      if baseMessages.isEmpty then
-        s"""${eventLines}The "$respondIn" conversation is starting. Please begin."""
-      else s"""${eventLines}[system]: Respond now in the "$respondIn" conversation."""
+      if addressed then s"""${eventLines}[system]: Respond now in the "$respondIn" conversation."""
+      else
+        // Woken by something observed, not by a message to the agent: silence is a normal answer.
+        s"""${eventLines}[system]: No message to you prompted this turn. If you have something """ +
+          s"""to add, write it for the "$respondIn" conversation. Otherwise reply with exactly """ +
+          s"""${Signals.NoAction} and nothing is sent."""
 
     val initialMessages = baseMessages :+ Json.obj(
       "role" -> "user".asJson,

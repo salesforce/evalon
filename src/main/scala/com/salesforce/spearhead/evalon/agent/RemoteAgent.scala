@@ -23,7 +23,7 @@ import io.circe.parser.*
 import io.circe.syntax.*
 import sttp.client4.*
 
-import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry}
+import com.salesforce.spearhead.evalon.model.Action
 
 /**
  * Proxies the Agent trait over HTTP to a remote implementation in any language.
@@ -42,18 +42,15 @@ class RemoteAgent(
   private val maxRetries = 3
   private val baseDelayMs = 1000
 
-  override def step(
-      history: List[HistoryEntry],
-      events: List[Event],
-      respondIn: String
-  ): Future[Action] =
-    val request = StepRequest(
+  // `addressed` isn't sent yet: it belongs with the protocol change in #48.
+  override def step(request: AgentStep): Future[Action] =
+    val body = StepRequest(
       protocolVersion = StepRequest.currentVersion,
-      history = history,
-      events = events,
-      respondIn = respondIn
+      history = request.history,
+      events = request.events,
+      respondIn = request.respondIn
     )
-    sendWithRetry(request.asJson.noSpaces)
+    sendWithRetry(body.asJson.noSpaces)
 
   private def sendWithRetry(
       requestBody: String,
