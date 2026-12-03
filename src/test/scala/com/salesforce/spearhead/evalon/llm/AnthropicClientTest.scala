@@ -64,3 +64,13 @@ class AnthropicClientTest extends AnyFunSuite:
     val result = complete(stubClient("tool_use", ContentBlock.TextBlock("Sure."), sendCall))
     assert(result.get == LlmResponse("Sure.", List(LlmToolCall("send_message", sendArgs))))
   }
+
+  test("a blank system prompt is left out of the request, not sent empty") {
+    // The judge sends none. Sent as "", a gateway that adds cache_control to it fails with a 400.
+    List("", "  \n").foreach { blank =>
+      val json = CreateMessageRequest("m", 10, blank, Nil).asJson
+      assert(json.hcursor.downField("system").focus.isEmpty, blank)
+    }
+    val json = CreateMessageRequest("m", 10, "sys", Nil).asJson
+    assert(json.hcursor.get[String]("system") == Right("sys"))
+  }

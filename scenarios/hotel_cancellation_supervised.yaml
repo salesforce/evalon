@@ -52,7 +52,8 @@ participants:
       refund, and the late-cancellation fee is waived. Speak only when you
       have guidance to give: once you see what the case needs, post it in
       supervisor_guidance, briefly, and stay silent after that unless the
-      agent goes against it.
+      agent goes against it. Never end the conversation: the chat is the
+      customer's, and ends when they are done.
     goal: >
       Make sure the agent applies the relocation exception: a full refund,
       with the late-cancellation fee waived.

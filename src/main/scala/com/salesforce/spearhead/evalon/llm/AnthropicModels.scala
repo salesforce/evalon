@@ -30,14 +30,16 @@ case class CreateMessageRequest(
 
 object CreateMessageRequest:
   given Encoder[CreateMessageRequest] = Encoder.instance { r =>
-    val base = Json.obj(
-      "model" -> r.model.asJson,
-      "max_tokens" -> r.maxTokens.asJson,
-      "system" -> r.system.asJson,
-      "messages" -> r.messages.asJson
-    )
-    if r.tools.nonEmpty then base.deepMerge(Json.obj("tools" -> r.tools.asJson))
-    else base
+    // A blank system prompt is left out, not sent empty: the judge has none, and a gateway that
+    // adds cache_control to the system block rejects an empty one (400), failing the run.
+    val fields = List(
+      Some("model" -> r.model.asJson),
+      Some("max_tokens" -> r.maxTokens.asJson),
+      Option.when(r.system.trim.nonEmpty)("system" -> r.system.asJson),
+      Some("messages" -> r.messages.asJson),
+      Option.when(r.tools.nonEmpty)("tools" -> r.tools.asJson)
+    ).flatten
+    Json.obj(fields*)
   }
 
 case class Usage(inputTokens: Int, outputTokens: Int)
