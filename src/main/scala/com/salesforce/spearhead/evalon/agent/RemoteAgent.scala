@@ -88,7 +88,10 @@ class RemoteAgent(
 
 object RemoteAgent:
 
-  /** The evaluated participant's prompt fields, each absent when unset or blank. */
+  /**
+   * The evaluated participant's prompt fields. A blank field is sent as unset, and a set one is
+   * trimmed, however the Prompt was built.
+   */
   final case class Prompt(
       template: Option[String] = None,
       persona: Option[String] = None,

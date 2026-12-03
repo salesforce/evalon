@@ -56,6 +56,17 @@ class RemoteAgentTest extends AnyFunSuite:
     }
   }
 
+  test("blank prompt fields from a direct caller are omitted, and set ones trimmed") {
+    // Main reads the scenario through Text.present, but a caller can build a Prompt directly.
+    List("", "   ", " \u200b", "\n").foreach { blank =>
+      val json = postedBody(RemoteAgent.Prompt(Some(blank), Some(blank), Some(blank)), true)
+      val keys = json.asObject.map(_.keys.toSet).getOrElse(Set.empty)
+      assert(Set("template", "persona", "goal").intersect(keys).isEmpty, (blank, json))
+    }
+    val padded = postedBody(RemoteAgent.Prompt(Some("  You coach the rep.\n")), true).hcursor
+    assert(padded.get[String]("template") == Right("You coach the rep."))
+  }
+
   test("a step carries the evaluated participant's prompt fields, omitting unset ones") {
     val full = postedBody(
       RemoteAgent.Prompt(Some("You coach the rep."), Some("A calm agent"), Some("Resolve it")),

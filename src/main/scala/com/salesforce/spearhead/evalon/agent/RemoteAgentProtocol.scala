@@ -20,7 +20,7 @@ package com.salesforce.spearhead.evalon.agent
 import io.circe.*
 import io.circe.syntax.*
 
-import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry}
+import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry, Text}
 
 /**
  * Wire format for `POST /v1/step`.
@@ -52,9 +52,10 @@ object StepRequest:
         "events" -> r.events.asJson,
         "respond_in" -> r.respondIn.asJson,
         "addressed" -> r.addressed.asJson,
-        "template" -> r.prompt.template.asJson,
-        "persona" -> r.prompt.persona.asJson,
-        "goal" -> r.prompt.goal.asJson
+        // Read here, not only in Prompt.of: a caller can build a Prompt with blank fields.
+        "template" -> Text.present(r.prompt.template).asJson,
+        "persona" -> Text.present(r.prompt.persona).asJson,
+        "goal" -> Text.present(r.prompt.goal).asJson
       )
       .dropNullValues
   }
