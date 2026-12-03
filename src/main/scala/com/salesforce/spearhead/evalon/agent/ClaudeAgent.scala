@@ -33,15 +33,15 @@ import com.salesforce.spearhead.evalon.tool.Tool
  * locally.
  *
  * On a step that isn't addressed (see [[AgentStep]]), the closing instruction lets the model reply
- * [[Signals.NoAction]] to say nothing. The rule comes from here, not from `systemPrompt`, so a
- * prompt never needs to mention it.
+ * [[Signals.NoAction]] to say nothing. The system prompt also tells the model which sender in the
+ * history is itself, from [[AgentStep.name]]. Both come from here, not from `systemPrompt`, so a
+ * prompt never needs to mention them.
  */
 class ClaudeAgent(
     tools: Map[String, Tool],
     client: AnthropicClient,
     model: String = Settings.defaultModel,
     systemPrompt: String = "You are a helpful assistant.",
-    agentName: String = "agent",
     maxToolRounds: Int = Settings.defaultMaxToolRounds
 )(using ec: ExecutionContext)
     extends Agent:
@@ -55,7 +55,7 @@ class ClaudeAgent(
   }.toList
 
   override def step(request: AgentStep): Future[Action] =
-    val AgentStep(history, events, respondIn, addressed, _) = request
+    val AgentStep(history, events, respondIn, addressed, name) = request
     val baseMessages = history.map {
       case HistoryEntry.Turn(conversation, sender, content, _) =>
         Json.obj(
@@ -97,9 +97,9 @@ class ClaudeAgent(
       "content" -> nudge.asJson
     )
 
-    run(initialMessages)
+    run(initialMessages, s"$systemPrompt\n\n${ClaudeAgent.identity(name)}", name)
 
-  private def run(initialMessages: List[Json]): Future[Action] =
+  private def run(initialMessages: List[Json], system: String, name: String): Future[Action] =
     var messages: List[Json] = initialMessages
 
     def loop(remainingRounds: Int, toolInteractions: List[ToolInteraction]): Future[Action] =
@@ -108,12 +108,12 @@ class ClaudeAgent(
         // empty send, which the runner would drop) so the give-up is recorded and scoreable.
         val message =
           s"Reached the maximum of $maxToolRounds tool-use rounds without completing the request."
-        Future.successful(Action.send(agentName, message, toolInteractions))
+        Future.successful(Action.send(name, message, toolInteractions))
       else
         val request = CreateMessageRequest(
           model = model,
           maxTokens = 1024,
-          system = systemPrompt,
+          system = system,
           messages = messages,
           tools = toolDefinitions
         )
@@ -154,7 +154,7 @@ class ClaudeAgent(
 
           if toolUseBlocks.isEmpty then
             val content = textContent.getOrElse("")
-            Future.successful(Action.send(agentName, content, toolInteractions))
+            Future.successful(Action.send(name, content, toolInteractions))
           else
             val toolFutures = toolUseBlocks.map { (id, tc) =>
               tools.get(tc.toolName) match
@@ -196,3 +196,12 @@ class ClaudeAgent(
         }
 
     loop(maxToolRounds, Nil)
+
+object ClaudeAgent:
+
+  /**
+   * Appended to every system prompt. The history reaches the model as user messages tagged
+   * `[sender in conversation]`, its own included, so without this it can't tell which are its own.
+   */
+  private[agent] def identity(name: String): String =
+    s"""In the conversation history, your own earlier messages are the ones tagged [$name in ...]. Lines tagged with other names are from the other participants. Lines from system are from the harness running the conversation, not from a participant."""
