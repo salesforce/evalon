@@ -532,6 +532,52 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     assert(ex.getMessage.contains("case_events: all_waiting"))
   }
 
+  test("an event source that could never deliver an event is rejected at load") {
+    // The runner delivers only declared event names, so each of these would make an LLM call per
+    // message and never deliver anything.
+    def withEmits(emits: String) = loadYaml(s"""
+      |name: no-emits
+      |description: d
+      |participants:
+      |  end_user:
+      |    type: simulated
+      |  agent:
+      |    type: evaluated
+      |conversations:
+      |  - name: chat
+      |    between: [end_user, agent]
+      |    initiated_by: end_user
+      |event_sources:
+      |  case_events:
+      |    type: simulated
+      |    description: a case system
+      |$emits
+      |$criteriaYaml""")
+    List("", "    emits: []", "    emits:").foreach { emits =>
+      val loaded = withEmits(emits)
+      assert(loaded.left.exists(_.contains("case_events declares no events")), (emits, loaded))
+    }
+    val blank = withEmits(
+      "    emits:\n      |      - event: case_update\n      |      - schema: {id: string}"
+    )
+    assert(blank.left.exists(_.contains("case_events: emit 2 has no event")), blank)
+    // Not a list: an error of its own, which doesn't echo the value.
+    val notList = withEmits("    emits: case_update_secret")
+    assert(notList.left.exists(_.contains("`emits` must be a list, got string")), notList)
+    assert(!notList.left.exists(_.contains("case_update_secret")), notList)
+    assert(withEmits("    emits:\n      |      - event: case_update").isRight)
+  }
+
+  test("an event source with no emits is rejected in a scenario built in code too") {
+    val source = EventSourceConfig("case_events", "simulated")
+    val s = scenario("direct-no-emits", eventSources = List(source))
+    val agent: SimpleAgent = (_, _, _) => CompletableFuture.completedFuture(AgentReply.end())
+    val ex = intercept[IllegalArgumentException] {
+      evalon.runSimple(s, agent, judgeAndChatLlm, failFastOptions)
+    }
+    assert(ex.getMessage.contains("case_events declares no events"), ex.getMessage)
+  }
+
   test("a directly constructed scenario with a colliding event source is rejected at run") {
     val s =
       scenario("direct-collision", eventSources = List(EventSourceConfig("agent", "simulated")))
@@ -881,6 +927,8 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
       |  case_events:
       |    type: simulated
       |    description: a case system
+      |    emits:
+      |      - event: case_update
       |observations:""" + "\n" + observations + criteriaYaml
 
   test("two conversations with the same name are rejected at load") {
