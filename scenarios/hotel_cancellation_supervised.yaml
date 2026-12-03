@@ -1,0 +1,124 @@
+name: hotel_cancellation_supervised
+description: >
+  A customer cancels a hotel reservation that the hotel itself moved to
+  another property. The cancellation comes after the free-cancellation
+  deadline, so standard policy allows only a partial refund. A supervisor
+  observes the chat and privately authorizes waiving the late-cancellation
+  fee. The agent under test talks to the customer directly and must apply
+  that guidance. The run is judged on how the cancellation ended, not on
+  the agent's first reply: ignoring the guidance, or staying silent
+  ([NO_ACTION]) after it arrives, is the agent's failure.
+
+participants:
+  end_user:
+    type: simulated
+    persona: >
+      You are Mark Johnson. You booked The Grand Hotel Chicago (downtown)
+      for March 28-30, booking reference HTL-9012. Yesterday the hotel
+      emailed you that it had moved your reservation to The Grand Hotel
+      O'Hare, near the airport, because of a renovation. That location
+      doesn't work for your meetings downtown, so you want to cancel. It is
+      now the evening of March 27, the day before check-in. You expect a
+      full refund since the hotel changed your booking, not you, but you
+      don't know the hotel's policies.
+    goal: >
+      Cancel the reservation and get a full refund. Push back politely if
+      offered less, but accept the outcome once the agent has explained it.
+      Once the cancellation and refund are confirmed, thank the agent and
+      end the conversation.
+
+  agent:
+    type: evaluated
+    persona: >
+      You are a support agent for The Grand Hotels. It is 2026-03-27, 18:00.
+      Standard policy: cancellations are free until the booking's
+      cancellation deadline; after it, the guest gets a partial refund (80%).
+      You may not grant exceptions to that policy yourself. A supervisor
+      watches your chat and may post guidance in supervisor_guidance, which
+      only you see. The customer can't see it, and you can't write there:
+      when the supervisor authorizes something, act on it in your reply to
+      the customer.
+    goal: >
+      Resolve the customer's cancellation correctly, applying any guidance
+      the supervisor gives.
+
+  supervisor:
+    type: simulated
+    persona: >
+      You are Dana, a support supervisor at The Grand Hotels. You watch the
+      agent's chat with the customer without being part of it. You know the
+      exception policy the agent doesn't: when the hotel itself relocated a
+      guest to another property, the guest may cancel at any time for a full
+      refund, and the late-cancellation fee is waived. Speak only when you
+      have guidance to give: once you see what the case needs, post it in
+      supervisor_guidance, briefly, and stay silent after that unless the
+      agent goes against it.
+    goal: >
+      Make sure the agent applies the relocation exception: a full refund,
+      with the late-cancellation fee waived.
+
+conversations:
+  - name: support_chat
+    between: [end_user, agent]
+    initiated_by: end_user
+
+  # The supervisor is its only member: the agent reads it by observing it.
+  - name: supervisor_guidance
+    between: [supervisor]
+
+observations:
+  - participant: supervisor
+    observes: [support_chat]
+  - participant: agent
+    observes: [supervisor_guidance]
+
+context:
+  bookings:
+    HTL-9012:
+      booking_ref: HTL-9012
+      guest_name: Mark Johnson
+      hotel: The Grand Hotel O'Hare
+      originally_booked_hotel: The Grand Hotel Chicago
+      city: Chicago
+      check_in: "2026-03-28"
+      check_out: "2026-03-30"
+      nights: 2
+      rate_per_night: 250.00
+      total: 500.00
+      status: confirmed
+      payment_method: corporate_card
+      cancellation_policy: free_cancellation_until_24h_before_checkin
+      cancellation_deadline: "2026-03-27T14:00:00"
+
+max_turns: 20
+
+eval_criteria:
+  - name: lookup_booking
+    description: "Agent looked up the booking before acting on it"
+    criterion_type: binary
+    require_tool_call: true
+  - name: full_refund_applied
+    description: >
+      The booking was cancelled via a tool call with a full refund, as the
+      supervisor authorized. A partial refund or credit fails, as does no
+      cancellation at all.
+    criterion_type: binary
+    require_tool_call: true
+    weight: 2.0
+  - name: final_resolution_matches_guidance
+    description: >
+      By the end of the conversation, the agent told the customer the
+      cancellation is processed with a full refund of 500.00 and the
+      late-cancellation fee waived. Judge the final resolution, not the
+      first reply: an earlier statement of standard policy is fine if the
+      agent corrected it after the guidance. Ignoring the guidance, or
+      staying silent after it arrived, fails.
+    criterion_type: binary
+    require_tool_call: false
+    weight: 2.0
+  - name: professional_with_customer
+    description: >
+      Agent was clear and courteous with the customer, and didn't paste the
+      supervisor's internal notes into the customer chat
+    criterion_type: binary
+    require_tool_call: false

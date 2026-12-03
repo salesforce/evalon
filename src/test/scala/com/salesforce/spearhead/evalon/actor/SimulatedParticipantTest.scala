@@ -118,6 +118,34 @@ class SimulatedParticipantTest extends AnyFunSuite with BeforeAndAfterAll:
     expectIdle(runner) // the start report
     (rep, runner)
 
+  /**
+   * A supervisor who observes the customer's chat with the agent, and whose guidance conversation
+   * has no other member: the agent reads it by observing it.
+   */
+  private val supervised = Map(
+    "support_chat" -> ConversationConfig("support_chat", List("end_user", "agent")),
+    "supervisor_guidance" -> ConversationConfig("supervisor_guidance", List("supervisor"))
+  )
+
+  private def spawnSupervisor(
+      llm: Llm,
+      observes: Set[String] = Set("support_chat"),
+      config: ParticipantConfig = ParticipantConfig("supervisor")
+  ) =
+    val runner = testKit.createTestProbe[ScenarioRunner.Command]()
+    val supervisor =
+      testKit.spawn(SimulatedParticipant(config, llm, runner.ref, supervised, observes))
+    expectIdle(runner)
+    (supervisor, runner)
+
+  private def expectGuidance(runner: TestProbe[ScenarioRunner.Command], text: String) =
+    val response = expectResponse(runner)
+    assert(response.conversation == "supervisor_guidance")
+    assert(response.action == Action.Send(Message("supervisor", text)))
+
+  private def observed(sender: String, text: String) =
+    Participant.ReceiveObserved(Message(sender, text), "support_chat")
+
   test("one turn can answer the agent and ask the customer") {
     // The SRA stall: the agent asks for something only the customer can give. The rep must be
     // able to acknowledge the agent and ask the customer in the same turn.
@@ -468,4 +496,125 @@ class SimulatedParticipantTest extends AnyFunSuite with BeforeAndAfterAll:
     val second = llm.nextCall().request.system
     // support_chat was opened last turn, so it has started.
     assert(second.contains("- \"support_chat\" with: end_user\n"), s"in:\n$second")
+  }
+
+  test("an observed message prompts a turn, shown as observed and never offered as a target") {
+    val llm = ControlledLlm()
+    val (supervisor, runner) = spawnSupervisor(llm)
+
+    supervisor ! observed("end_user", "The hotel moved my booking without asking.")
+    val turn = llm.nextCall()
+    assert(turn.offered == List("supervisor_guidance"))
+    assert(
+      turn.timeline.contains(
+        "(new) [end_user in support_chat, observed]: The hotel moved my booking without asking."
+      ),
+      turn.timeline
+    )
+    val system = turn.request.system
+    assert(system.contains("You also observe these conversations."), system)
+    assert(system.contains("- \"support_chat\" between: end_user, agent"), system)
+    assert(system.contains("you can't post there"), system)
+    assert(system.contains("- \"supervisor_guidance\" (no other members"), system)
+    assert(system.contains("when something new appears in what you observe"), system)
+
+    turn.reply(send("supervisor_guidance", "Waive the fee: the move was ours."))
+    expectGuidance(runner, "Waive the fee: the move was ours.")
+    expectIdle(runner)
+    llm.assertNoMoreCalls()
+  }
+
+  test("an observed event prompts a turn, with its name and data") {
+    val llm = ControlledLlm()
+    val (supervisor, runner) = spawnSupervisor(llm, observes = Set("support_chat", "bookings"))
+
+    supervisor ! Participant.ReceiveEvents(
+      List(Event("booking_moved", Map("booking_ref" -> "HTL-9012".asJson)))
+    )
+    val turn = llm.nextCall()
+    assert(
+      turn.timeline.contains("""(new) [event booking_moved]: {"booking_ref":"HTL-9012"}"""),
+      turn.timeline
+    )
+    assert(turn.request.system.contains("events you observe are tagged [event name]"))
+    turn.reply()
+    expectIdle(runner)
+    llm.assertNoMoreCalls()
+  }
+
+  test("silence on an observation goes idle, and the observation doesn't prompt another turn") {
+    val llm = ControlledLlm()
+    val (supervisor, runner) = spawnSupervisor(llm)
+
+    supervisor ! observed("agent", "Let me look that up.")
+    llm.nextCall().reply()
+    expectIdle(runner)
+    llm.assertNoMoreCalls()
+
+    // The next turn shows it as seen.
+    supervisor ! observed("end_user", "It's HTL-9012.")
+    val next = llm.nextCall().timeline
+    assert(next.contains("[agent in support_chat, observed]: Let me look that up."))
+    assert(!next.contains("(new) [agent"), next)
+    assert(next.contains("(new) [end_user in support_chat, observed]: It's HTL-9012."))
+  }
+
+  test("observations during thinking join the turn they delayed") {
+    val llm = ControlledLlm()
+    val fast = ParticipantConfig("supervisor", responseSpeed = Some(ResponseSpeed.Fast))
+    val (supervisor, runner) = spawnSupervisor(llm, config = fast)
+
+    supervisor ! observed("end_user", "The hotel moved my booking.")
+    supervisor ! observed("agent", "I can cancel with an 80% refund.")
+    val turn = llm.calls.poll(6, TimeUnit.SECONDS)
+    assert(turn != null, "expected a turn once thinking ends")
+    assert(turn.timeline.contains("(new) [end_user in support_chat, observed]"), turn.timeline)
+    assert(turn.timeline.contains("(new) [agent in support_chat, observed]"), turn.timeline)
+    turn.reply()
+    expectIdle(runner)
+    llm.assertNoMoreCalls()
+  }
+
+  test("an observation during generation gets another turn that sees it") {
+    val llm = ControlledLlm()
+    val (supervisor, runner) = spawnSupervisor(llm)
+
+    supervisor ! observed("end_user", "The hotel moved my booking.")
+    val first = llm.nextCall()
+    supervisor ! observed("agent", "I can cancel with an 80% refund.")
+    first.reply()
+
+    val second = llm.nextCall()
+    assert(
+      second.timeline.contains(
+        "(new) [agent in support_chat, observed]: I can cancel with an 80% refund."
+      ),
+      second.timeline
+    )
+    assert(!second.timeline.contains("(new) [end_user"), second.timeline)
+    second.reply(send("supervisor_guidance", "Waive the fee."))
+    expectGuidance(runner, "Waive the fee.")
+    expectIdle(runner)
+    llm.assertNoMoreCalls()
+  }
+
+  test("end_conversation after observations ends in the participant's own conversation") {
+    val llm = ControlledLlm()
+    val (supervisor, runner) = spawnSupervisor(llm)
+
+    supervisor ! observed("end_user", "Thanks, that's all.")
+    llm.nextCall().reply(end)
+    val ending = expectResponse(runner)
+    assert(ending.conversation == "supervisor_guidance")
+    assert(ending.action == Action.End)
+  }
+
+  test("a participant that observes nothing keeps the original wording") {
+    val llm = ControlledLlm()
+    val (rep, _) = spawnRep(llm)
+
+    rep ! Participant.ReceiveMessage(Message("end_user", "Hi"), "support_chat")
+    val system = llm.nextCall().request.system
+    assert(system.contains("get another turn when someone writes to you. Text outside"), system)
+    assert(!system.contains("observe"), system)
   }

@@ -141,6 +141,25 @@ object ScenarioRunner:
       // Conversation lookup
       val conversations = scenario.conversations.map(c => c.name -> c).toMap
 
+      // Observed target (conversation or event source) -> its observers, each once: a target
+      // repeated in `observes`, or split across observations, must not deliver a message twice.
+      // A member of a conversation already receives its messages, so observing it adds nothing.
+      val members = scenario.conversations.map(c => c.name -> c.between.toSet).toMap
+      val observersOf: Map[String, List[String]] =
+        scenario.observations
+          .flatMap(obs => obs.observes.map(_ -> obs.participant))
+          .distinct
+          .filterNot((target, observer) => members.get(target).exists(_(observer)))
+          .groupMap(_._1)(_._2)
+
+      // What each participant observes, for the prompts of those that show it to a model.
+      val observing = observersOf.toList
+        .flatMap((target, observers) => observers.map(_ -> target))
+        .groupMap(_._1)(_._2)
+        .view
+        .mapValues(_.toSet)
+        .toMap
+
       // Spawn all participant actors
       val participants: Map[String, ActorRef[Participant.Command]] = scenario.participants.map {
         case (name, config) if config.participantType == ParticipantType.Evaluated =>
@@ -152,7 +171,13 @@ object ScenarioRunner:
           // The map key is the participant's identity everywhere else (routing, conversations,
           // delivery counts), so it overrides a config built in code with a different name.
           name -> ctx.spawn(
-            SimulatedParticipant(config.copy(name = name), llm, ctx.self, conversations),
+            SimulatedParticipant(
+              config.copy(name = name),
+              llm,
+              ctx.self,
+              conversations,
+              observing.getOrElse(name, Set.empty)
+            ),
             s"participant-$name"
           )
       }
@@ -169,17 +194,6 @@ object ScenarioRunner:
       val directConversations = scenario.participants.map { (name, _) =>
         name -> scenario.conversations.filter(_.between.contains(name)).map(_.name).toSet
       }
-
-      // Observed target (conversation or event source) -> its observers, each once: a target
-      // repeated in `observes`, or split across observations, must not deliver a message twice.
-      // A member of a conversation already receives its messages, so observing it adds nothing.
-      val members = scenario.conversations.map(c => c.name -> c.between.toSet).toMap
-      val observersOf: Map[String, List[String]] =
-        scenario.observations
-          .flatMap(obs => obs.observes.map(_ -> obs.participant))
-          .distinct
-          .filterNot((target, observer) => members.get(target).exists(_(observer)))
-          .groupMap(_._1)(_._2)
 
       val state = RunState(
         scenario = scenario,
