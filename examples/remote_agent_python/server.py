@@ -18,8 +18,8 @@ Then point a scenario's evaluated participant at it:
 """
 
 from fastapi import FastAPI
-from pydantic import BaseModel
-from typing import Any, Literal, Optional, Union
+from pydantic import BaseModel, Discriminator, Tag
+from typing import Annotated, Any, Literal, Optional, Union
 import uvicorn
 
 app = FastAPI()
@@ -66,7 +66,25 @@ class Other(BaseModel):
     type: str
 
 
-HistoryEntry = Union[Turn, ToolUse, Kickoff, Other]
+KNOWN_TYPES = {"turn", "tool_use", "kickoff"}
+
+
+def entry_type(entry: Any) -> str:
+    # Pick the model by the type tag alone, before validating the rest. A known type then has to
+    # have its fields: a turn missing its content is an error, not an unknown entry to skip.
+    tag = entry.get("type") if isinstance(entry, dict) else getattr(entry, "type", None)
+    return tag if tag in KNOWN_TYPES else "other"
+
+
+HistoryEntry = Annotated[
+    Union[
+        Annotated[Turn, Tag("turn")],
+        Annotated[ToolUse, Tag("tool_use")],
+        Annotated[Kickoff, Tag("kickoff")],
+        Annotated[Other, Tag("other")],
+    ],
+    Discriminator(entry_type),
+]
 
 
 class Event(BaseModel):

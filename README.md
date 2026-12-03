@@ -144,7 +144,7 @@ A Java `SimpleAgent` can attach the same generation trace as an optional JSON st
 AgentReply.send(content, objectMapper.writeValueAsString(traceMap));
 ```
 
-A minimal Python server (FastAPI, ~140 lines) lives at [`examples/remote_agent_python/server.py`](examples/remote_agent_python/server.py). With [`uv`](https://github.com/astral-sh/uv) installed:
+A minimal Python server (FastAPI, ~160 lines) lives at [`examples/remote_agent_python/server.py`](examples/remote_agent_python/server.py). With [`uv`](https://github.com/astral-sh/uv) installed:
 
 ```bash
 uv run examples/remote_agent_python/server.py
