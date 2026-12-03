@@ -66,6 +66,7 @@ class RemoteAgentTest extends AnyFunSuite:
     assert(full.get[String]("goal") == Right("Resolve it"))
 
     val bare = postedBody(RemoteAgent.Prompt(), addressed = true)
+    assert(bare.hcursor.get[String]("protocol_version") == Right("2"), bare)
     val keys = bare.asObject.map(_.keys.toSet).getOrElse(Set.empty)
     assert(
       keys == Set("protocol_version", "history", "events", "respond_in", "addressed"),

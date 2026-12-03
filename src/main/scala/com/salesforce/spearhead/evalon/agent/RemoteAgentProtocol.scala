@@ -26,9 +26,11 @@ import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry}
  * Wire format for `POST /v1/step`.
  *
  * Mirrors the in-process `AgentStep`, plus the evaluated participant's prompt fields and a
- * `protocol_version`. The prompt fields are omitted when unset; `addressed` is always sent. A
- * server should treat a missing `addressed` as true (an older Evalon), and must ignore fields it
- * doesn't know, so fields can be added without a version bump.
+ * `protocol_version`. The prompt fields are omitted when unset; `addressed` is always sent.
+ *
+ * Version 2 added `addressed`, `template`, `persona` and `goal`. A version 1 request has none of
+ * them, so a server that accepts both should read a missing `addressed` as true. A server must
+ * ignore fields it doesn't know.
  */
 case class StepRequest(
     protocolVersion: String,
@@ -40,7 +42,7 @@ case class StepRequest(
 )
 
 object StepRequest:
-  val currentVersion: String = "1"
+  val currentVersion: String = "2"
 
   given Encoder[StepRequest] = Encoder.instance { r =>
     Json

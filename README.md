@@ -106,7 +106,7 @@ The agent server implements one endpoint, `POST /v1/step`. Each request carries 
 Wire format (request):
 ```json
 {
-  "protocol_version": "1",
+  "protocol_version": "2",
   "history": [
     {"type": "turn", "conversation": "support_chat", "sender": "end_user", "content": "..."},
     {"type": "turn", "conversation": "support_chat", "sender": "agent", "content": "...", "trace": {"intent": "lookup"}},
@@ -120,7 +120,7 @@ Wire format (request):
   "goal": "..."
 }
 ```
-`addressed` is true when something was said to the agent in its own conversation (a message or the kickoff) since its last step. When it is false, the step was woken only by observed traffic or events such as `all_waiting`, and an empty message (which sends nothing) is a normal answer. `template`, `persona` and `goal` are omitted when the scenario doesn't set them; what to do with them is the server's choice. A server must ignore fields it doesn't know, and should treat a missing `addressed` as true, since older Evalon versions don't send it.
+`addressed` is true when something was said to the agent in its own conversation (a message or the kickoff) since its last step. When it is false, the step was woken only by observed traffic or events such as `all_waiting`, and an empty message (which sends nothing) is a normal answer. `template`, `persona` and `goal` are omitted when the scenario doesn't set them; what to do with them is the server's choice. `protocol_version` 2 added `addressed`, `template`, `persona` and `goal`. Version 1 requests, from older Evalon versions, have none of them, so a server that accepts both should treat a missing `addressed` as true. A server must ignore fields it doesn't know.
 
 Wire format (response):
 ```json

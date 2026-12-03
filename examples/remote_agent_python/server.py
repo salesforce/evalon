@@ -68,10 +68,11 @@ class StepRequest(BaseModel):
     history: list[HistoryEntry]
     events: list[Event]
     respond_in: str
-    # False when the step was woken only by observed traffic or events (such as all_waiting), not
-    # by a message to the agent. Treat a missing field as True: older Evalon versions don't send it.
+    # Added in protocol_version "2". False when the step was woken only by observed traffic or
+    # events (such as all_waiting), not by a message to the agent. A version "1" request doesn't
+    # have it, hence the default.
     addressed: bool = True
-    # The evaluated participant's prompt fields from the scenario, each omitted when unset.
+    # Added in "2": the evaluated participant's prompt fields, each omitted when unset.
     template: Optional[str] = None
     persona: Optional[str] = None
     goal: Optional[str] = None
