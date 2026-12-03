@@ -618,3 +618,22 @@ class SimulatedParticipantTest extends AnyFunSuite with BeforeAndAfterAll:
     assert(system.contains("get another turn when someone writes to you. Text outside"), system)
     assert(!system.contains("observe"), system)
   }
+
+  test("the same message twice in one turn is sent once") {
+    // Seen live: the supervisor's guidance posted twice, back to back.
+    val llm = ControlledLlm()
+    val (supervisor, runner) = spawnSupervisor(llm)
+
+    supervisor ! observed("end_user", "The hotel moved my booking.")
+    llm
+      .nextCall()
+      .reply(
+        send("supervisor_guidance", "Waive the fee."),
+        send("supervisor_guidance", "Waive the fee."),
+        send("supervisor_guidance", "Full refund.")
+      )
+    expectGuidance(runner, "Waive the fee.")
+    expectGuidance(runner, "Full refund.")
+    expectIdle(runner)
+    llm.assertNoMoreCalls()
+  }

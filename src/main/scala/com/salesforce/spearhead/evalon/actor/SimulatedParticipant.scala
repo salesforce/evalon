@@ -320,6 +320,9 @@ object SimulatedParticipant:
           if text.nonEmpty then
             ctx.log.debug("{} wrote text outside tool calls: {}", setup.config.name, text)
           if actions.isEmpty then ctx.log.info("{} stayed silent (no tool call)", setup.config.name)
+          val repeated = Option(response.toolCalls).fold(0)(_.size) - actions.size
+          if repeated > 0 && !actions.contains(TurnAction.End) then
+            ctx.log.warn("{} repeated a call in one turn; sent once", setup.config.name)
           act(setup, history, actions, timers, ctx)
   }
 
@@ -397,7 +400,9 @@ object SimulatedParticipant:
     }
     val problems = parsed.collect { case Left(problem) => problem }
     if problems.nonEmpty then Left(problems.mkString("; "))
-    else Right(parsed.collect { case Right(action) => action })
+    // A model can emit the same call twice in one turn. The same text twice in one conversation is
+    // never meant, and posting it would show up as a duplicate message, so it is sent once.
+    else Right(parsed.collect { case Right(action) => action }.distinct)
 
   private def withRetryNote(request: LlmRequest, problem: String): LlmRequest =
     val note =
