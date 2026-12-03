@@ -78,3 +78,22 @@ class MainTest extends AnyFunSuite:
       Main.agentSystemPrompt(loaded.fold(e => fail(e), identity)) == Main.DefaultAgentSystemPrompt
     )
   }
+
+  test("a blank endpoint in a scenario built in code is no endpoint") {
+    // The loader drops a blank endpoint, but a scenario built in code doesn't go through it.
+    def withEndpoint(endpoint: Option[String]) =
+      val base = scenario(None, Nil)
+      base.copy(participants =
+        base.participants.updated("agent", base.participants("agent").copy(endpoint = endpoint))
+      )
+    List("", "   ", " \u200b").foreach { blank =>
+      assert(Main.remoteEndpoint(withEndpoint(Some(blank))).isEmpty, blank)
+    }
+    assert(
+      Main
+        .remoteEndpoint(withEndpoint(Some(" http://localhost:8080\n")))
+        .contains(
+          "http://localhost:8080"
+        )
+    )
+  }

@@ -31,7 +31,8 @@ import com.salesforce.spearhead.evalon.model.{
   ConversationConfig,
   Message,
   ParticipantConfig,
-  ResponseSpeed
+  ResponseSpeed,
+  Text
 }
 
 /**
@@ -472,7 +473,7 @@ To send a message, call $SendMessage with the conversation and the text. A messa
 
 Call $EndConversation ONLY when the conversation is genuinely complete: your goal has been achieved or the other party has clearly wrapped up. Never end while you are mid-task, waiting for information, or correcting yourself. When in doubt, do not end."""
 
-    config.template.map(_.trim).filter(_.nonEmpty) match
+    Text.present(config.template) match
       case Some(template) => s"$template\n\n$harness"
       case None =>
         s"""You are role-playing as a simulated participant.

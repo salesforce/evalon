@@ -267,6 +267,19 @@ class SimulatedParticipantTest extends AnyFunSuite with BeforeAndAfterAll:
     assert(prompt.contains("end_conversation ONLY"))
   }
 
+  test("a blank template in a config built in code keeps the role-play prompt") {
+    // The loader drops a blank template, but a config built in code doesn't go through it.
+    List("", "  \n", " \u200b").foreach { blank =>
+      val llm = ControlledLlm()
+      val config = ParticipantConfig("rep", persona = "Sam, a support rep", template = Some(blank))
+      val (rep, _) = spawnRep(llm, config)
+      rep ! Participant.ReceiveMessage(Message("agent", "Ask for their email."), "agent_assist")
+      val prompt = llm.nextCall().request.system
+      assert(prompt.contains("Your persona: Sam, a support rep"), blank)
+      testKit.stop(rep)
+    }
+  }
+
   private val repInitiates = conversations.updated(
     "support_chat",
     ConversationConfig("support_chat", List("end_user", "rep"), initiatedBy = Some("rep"))

@@ -46,10 +46,14 @@ Use the available tools to help resolve the customer's issue. Always confirm imp
     ScenarioLoader
       .evaluated(scenario)
       .toOption
-      .flatMap(agent => scenario.participants(agent.name).template)
-      .filterNot(Text.isBlank)
-      .map(_.trim)
+      .flatMap(agent => Text.present(scenario.participants(agent.name).template))
       .getOrElse(DefaultAgentSystemPrompt)
+
+  /** The evaluated participant's `endpoint`, if it has one; then a remote agent is evaluated. */
+  def remoteEndpoint(scenario: Scenario): Option[String] =
+    scenario.participants.values
+      .find(_.participantType == ParticipantType.Evaluated)
+      .flatMap(p => Text.present(p.endpoint))
 
   def main(args: Array[String]): Unit =
     val scenarioPath =
@@ -69,12 +73,7 @@ Use the available tools to help resolve the customer's issue. Always confirm imp
     val client = AnthropicClient.create()
     val tools = ToolRegistry.build(scenario.context)
 
-    val evaluatedEndpoint = scenario.participants.collectFirst {
-      case (_, p) if p.participantType == ParticipantType.Evaluated && p.endpoint.isDefined =>
-        p.endpoint.get
-    }
-
-    val agent: Agent = evaluatedEndpoint match
+    val agent: Agent = remoteEndpoint(scenario) match
       case Some(url) =>
         // Force HTTP/1.1 to avoid upgrade requests that uvicorn rejects
         val httpClient = HttpClient
