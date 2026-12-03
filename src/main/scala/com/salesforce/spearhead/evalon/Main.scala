@@ -25,7 +25,7 @@ import scala.concurrent.{Await, ExecutionContext}
 
 import com.salesforce.spearhead.evalon.agent.{Agent, ClaudeAgent, RemoteAgent}
 import com.salesforce.spearhead.evalon.llm.AnthropicClient
-import com.salesforce.spearhead.evalon.model.{ParticipantType, Scenario, Text}
+import com.salesforce.spearhead.evalon.model.{ParticipantConfig, ParticipantType, Scenario, Text}
 import com.salesforce.spearhead.evalon.output.{DatasetWriter, TranscriptPrinter}
 import com.salesforce.spearhead.evalon.scenario.ScenarioLoader
 import com.salesforce.spearhead.evalon.tool.ToolRegistry
@@ -49,11 +49,16 @@ Use the available tools to help resolve the customer's issue. Always confirm imp
       .flatMap(agent => Text.present(scenario.participants(agent.name).template))
       .getOrElse(DefaultAgentSystemPrompt)
 
+  private def evaluatedConfig(scenario: Scenario): Option[ParticipantConfig] =
+    scenario.participants.values.find(_.participantType == ParticipantType.Evaluated)
+
   /** The evaluated participant's `endpoint`, if it has one; then a remote agent is evaluated. */
   def remoteEndpoint(scenario: Scenario): Option[String] =
-    scenario.participants.values
-      .find(_.participantType == ParticipantType.Evaluated)
-      .flatMap(p => Text.present(p.endpoint))
+    evaluatedConfig(scenario).flatMap(p => Text.present(p.endpoint))
+
+  /** What a remote agent is told about the participant it plays. */
+  def remotePrompt(scenario: Scenario): RemoteAgent.Prompt =
+    evaluatedConfig(scenario).fold(RemoteAgent.Prompt())(RemoteAgent.Prompt.of)
 
   def main(args: Array[String]): Unit =
     val scenarioPath =
@@ -82,7 +87,7 @@ Use the available tools to help resolve the customer's issue. Always confirm imp
           .build()
         val backend = sttp.client4.httpclient.HttpClientFutureBackend.usingClient(httpClient)
         println(s"Using remote agent at $url")
-        RemoteAgent(url, backend)
+        RemoteAgent(url, backend, remotePrompt(scenario))
       case None =>
         ClaudeAgent(tools, client, systemPrompt = agentSystemPrompt(scenario))
 

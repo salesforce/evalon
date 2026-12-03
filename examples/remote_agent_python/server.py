@@ -68,12 +68,29 @@ class StepRequest(BaseModel):
     history: list[HistoryEntry]
     events: list[Event]
     respond_in: str
+    # False when the step was woken only by observed traffic or events (such as all_waiting), not
+    # by a message to the agent. Treat a missing field as True: older Evalon versions don't send it.
+    addressed: bool = True
+    # The evaluated participant's prompt fields from the scenario, each omitted when unset.
+    template: Optional[str] = None
+    persona: Optional[str] = None
+    goal: Optional[str] = None
 
 
 @app.post("/v1/step")
 def step(req: StepRequest):
     # Look at req.history (a mix of Turn and ToolUse entries) and req.events.
     # Decide what to say in req.respond_in. Run any tools yourself; report them in tool_interactions.
+    # A real agent would use req.template (and persona, goal) as or in its system prompt.
+    if not req.addressed:
+        # Nobody spoke to us. An empty message sends nothing.
+        return {
+            "action": {
+                "type": "send",
+                "message": {"sender": "agent", "content": ""},
+                "tool_interactions": [],
+            }
+        }
     last_user_message = next(
         (
             e.content

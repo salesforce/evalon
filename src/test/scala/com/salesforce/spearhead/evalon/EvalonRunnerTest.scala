@@ -514,40 +514,26 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     paths.foreach(path => assert(ScenarioLoader.load(path).map(_ => ()) == Right(()), path))
   }
 
-  test("an evaluated participant with both template and endpoint is rejected at load") {
-    // A remote agent doesn't receive the template (#48), so it would be silently ignored.
-    def agentYaml(fields: String) = """
+  test("an evaluated participant may set template with endpoint, now that remote agents get it") {
+    // Rejected while a remote agent didn't receive the template (#48).
+    val loaded = loadYaml("""
       |name: template-and-endpoint
-      |description: a prompt a remote agent never sees
+      |description: a prompt for a remote agent
       |participants:
       |  end_user:
       |    type: simulated
       |  agent:
       |    type: evaluated
-      |""" + fields + """
+      |    endpoint: http://localhost:8080
+      |    template: You are the hotel's agent.
       |conversations:
       |  - name: chat
       |    between: [end_user, agent]
       |    initiated_by: end_user
-      |""" + criteriaYaml
-    val both = loadYaml(agentYaml("""
-      |    endpoint: http://localhost:8080
-      |    template: You are the hotel's agent."""))
-    assert(both.left.exists(_.contains("both `template` and `endpoint`")), both)
-    assert(both.left.exists(_.contains("issues/48")), both)
-
-    List(
-      """
-      |    endpoint: http://localhost:8080""",
-      """
-      |    template: You are the hotel's agent.""",
-      """
-      |    endpoint: http://localhost:8080
-      |    template: "  """"
-    ).foreach { fields =>
-      val one = loadYaml(agentYaml(fields))
-      assert(one.isRight, (fields, one))
-    }
+      |""" + criteriaYaml)
+    assert(
+      loaded.map(_.participants("agent").template) == Right(Some("You are the hotel's agent."))
+    )
   }
 
   test("a participant text field that isn't text is rejected at load, not dropped") {

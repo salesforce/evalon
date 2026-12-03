@@ -97,22 +97,9 @@ object ScenarioLoader:
    */
   def validateScenario(scenario: Scenario): Either[String, Unit] =
     for
-      agent <- validateSimulation(scenario)
-      _ <- validateAgentTemplate(scenario, agent)
+      _ <- validateSimulation(scenario)
       _ <- validateEvalCriteria(scenario)
     yield ()
-
-  private def validateAgentTemplate(scenario: Scenario, agent: Evaluated): Either[String, Unit] =
-    // The template is the built-in agent's prompt, and `endpoint` replaces the built-in agent, so
-    // the template would silently do nothing until remote agents receive it.
-    val config = scenario.participants(agent.name)
-    if Text.present(config.endpoint).isDefined && Text.present(config.template).isDefined then
-      Left(
-        s"Evaluated participant ${agent.name} sets both `template` and `endpoint`, but a remote " +
-          "agent doesn't receive the template yet, so it would be ignored. Remove one; see " +
-          "https://github.com/salesforce/evalon/issues/48."
-      )
-    else Right(())
 
   private def validateConversationNames(scenario: Scenario): Either[String, Unit] =
     // The runner routes by conversation name: a message is delivered to every participant in a

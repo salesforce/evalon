@@ -25,26 +25,36 @@ import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry}
 /**
  * Wire format for `POST /v1/step`.
  *
- * Mirrors the in-process `AgentStep` (without `addressed` yet, see #48) with a `protocol_version`
- * field for future-proofing.
+ * Mirrors the in-process `AgentStep`, plus the evaluated participant's prompt fields and a
+ * `protocol_version`. The prompt fields are omitted when unset; `addressed` is always sent. A
+ * server should treat a missing `addressed` as true (an older Evalon), and must ignore fields it
+ * doesn't know, so fields can be added without a version bump.
  */
 case class StepRequest(
     protocolVersion: String,
     history: List[HistoryEntry],
     events: List[Event],
-    respondIn: String
+    respondIn: String,
+    addressed: Boolean,
+    prompt: RemoteAgent.Prompt = RemoteAgent.Prompt()
 )
 
 object StepRequest:
   val currentVersion: String = "1"
 
   given Encoder[StepRequest] = Encoder.instance { r =>
-    Json.obj(
-      "protocol_version" -> r.protocolVersion.asJson,
-      "history" -> r.history.asJson,
-      "events" -> r.events.asJson,
-      "respond_in" -> r.respondIn.asJson
-    )
+    Json
+      .obj(
+        "protocol_version" -> r.protocolVersion.asJson,
+        "history" -> r.history.asJson,
+        "events" -> r.events.asJson,
+        "respond_in" -> r.respondIn.asJson,
+        "addressed" -> r.addressed.asJson,
+        "template" -> r.prompt.template.asJson,
+        "persona" -> r.prompt.persona.asJson,
+        "goal" -> r.prompt.goal.asJson
+      )
+      .dropNullValues
   }
 
 case class StepResponse(action: Action)
