@@ -23,10 +23,12 @@ import java.util.concurrent.atomic.AtomicInteger
 
 import scala.concurrent.duration.*
 import scala.concurrent.{Await, Future}
+import scala.jdk.CollectionConverters.*
 
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 
+import com.salesforce.spearhead.evalon.actor.Participant
 import com.salesforce.spearhead.evalon.agent.{Agent, AgentReply, AgentStep, SimpleAgent}
 import com.salesforce.spearhead.evalon.llm.{Llm, TestLlm}
 import com.salesforce.spearhead.evalon.model.*
@@ -116,6 +118,23 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
       5.seconds
     )
     assert(captured == """{"k":"v"}""")
+  }
+
+  test("the kickoff reaches SimpleAgent as a turn from system") {
+    import scala.concurrent.ExecutionContext.Implicits.global
+
+    var captured: List[(String, String)] = Nil
+    val simple: SimpleAgent = (_, history, _) =>
+      captured = history.asScala.toList.map(t => (t.getSender, t.getContent))
+      CompletableFuture.completedFuture(AgentReply.end())
+    val agent = SimpleAgent.toAgent(simple, "agent")
+    Await.result(
+      agent.step(
+        AgentStep(List(HistoryEntry.Kickoff("chat")), Nil, "chat", addressed = true, name = "agent")
+      ),
+      5.seconds
+    )
+    assert(captured == List(("system", Participant.KickoffMessage.content)))
   }
 
   test("invalid AgentReply trace fails the step") {
@@ -454,8 +473,9 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
   }
 
   test("a participant named system is rejected, so its messages can't pass for the kickoff") {
-    // The kickoff reaches the agent as a turn from "system". An agent named system would take the
-    // kickoff for its own turn, and any participant named system could fake one.
+    // Where a history is shown to a model as text, the kickoff is a line from "system". An agent
+    // named system would take the kickoff for its own turn, and a participant named system could
+    // fake one.
     List("evaluated", "simulated").foreach { kind =>
       val other = if kind == "evaluated" then "simulated" else "evaluated"
       val loaded = loadYaml(s"""
@@ -510,6 +530,52 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     }
     assert(ex.getMessage.contains("reserved event name"))
     assert(ex.getMessage.contains("case_events: all_waiting"))
+  }
+
+  test("an event source that could never deliver an event is rejected at load") {
+    // The runner delivers only declared event names, so each of these would make an LLM call per
+    // message and never deliver anything.
+    def withEmits(emits: String) = loadYaml(s"""
+      |name: no-emits
+      |description: d
+      |participants:
+      |  end_user:
+      |    type: simulated
+      |  agent:
+      |    type: evaluated
+      |conversations:
+      |  - name: chat
+      |    between: [end_user, agent]
+      |    initiated_by: end_user
+      |event_sources:
+      |  case_events:
+      |    type: simulated
+      |    description: a case system
+      |$emits
+      |$criteriaYaml""")
+    List("", "    emits: []", "    emits:").foreach { emits =>
+      val loaded = withEmits(emits)
+      assert(loaded.left.exists(_.contains("case_events declares no events")), (emits, loaded))
+    }
+    val blank = withEmits(
+      "    emits:\n      |      - event: case_update\n      |      - schema: {id: string}"
+    )
+    assert(blank.left.exists(_.contains("case_events: emit 2 has no event")), blank)
+    // Not a list: an error of its own, which doesn't echo the value.
+    val notList = withEmits("    emits: case_update_secret")
+    assert(notList.left.exists(_.contains("`emits` must be a list, got string")), notList)
+    assert(!notList.left.exists(_.contains("case_update_secret")), notList)
+    assert(withEmits("    emits:\n      |      - event: case_update").isRight)
+  }
+
+  test("an event source with no emits is rejected in a scenario built in code too") {
+    val source = EventSourceConfig("case_events", "simulated")
+    val s = scenario("direct-no-emits", eventSources = List(source))
+    val agent: SimpleAgent = (_, _, _) => CompletableFuture.completedFuture(AgentReply.end())
+    val ex = intercept[IllegalArgumentException] {
+      evalon.runSimple(s, agent, judgeAndChatLlm, failFastOptions)
+    }
+    assert(ex.getMessage.contains("case_events declares no events"), ex.getMessage)
   }
 
   test("a directly constructed scenario with a colliding event source is rejected at run") {
@@ -861,6 +927,8 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
       |  case_events:
       |    type: simulated
       |    description: a case system
+      |    emits:
+      |      - event: case_update
       |observations:""" + "\n" + observations + criteriaYaml
 
   test("two conversations with the same name are rejected at load") {

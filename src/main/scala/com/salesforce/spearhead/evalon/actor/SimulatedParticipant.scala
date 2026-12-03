@@ -142,7 +142,7 @@ object SimulatedParticipant:
         history.add(
           Line(conversation, kickoff.sender, kickoff.content, seen = false, kickoff = true)
         )
-      case Participant.ReceiveEvents(_) => history
+      case _: Participant.ReceiveEvents | _: Participant.ReceiveObserved => history
 
   /** Return to idle, telling the runner (for idle detection). */
   private def goIdle(setup: Setup, history: History, timers: TimerScheduler[Cmd]): Behavior[Cmd] =
@@ -158,8 +158,8 @@ object SimulatedParticipant:
     case (ctx, delivery @ (_: Participant.ReceiveMessage | _: Participant.Kickoff)) =>
       enterThinking(setup, received(setup, history, delivery), timers, ctx)
 
-    case (_, Participant.ReceiveEvents(_)) =>
-      // Gap: simulated participants currently ignore observed events. Adding event handling
+    case (_, _: Participant.ReceiveEvents | _: Participant.ReceiveObserved) =>
+      // Gap: simulated participants currently ignore observed messages and events. Adding event handling
       // will require deciding how events feed into prompt context and what should trigger a
       // turn. Deferred until a concrete scenario needs it.
       // Still idle after handling a delivery, so say so: the runner counted it.
@@ -205,8 +205,8 @@ object SimulatedParticipant:
       ctx.log.info("{} thinking complete, starting turn", setup.config.name)
       startTurn(setup, history, timers, ctx)
 
-    case (_, Participant.ReceiveEvents(_)) =>
-      // Gap: see idle's ReceiveEvents handler.
+    case (_, _: Participant.ReceiveEvents | _: Participant.ReceiveObserved) =>
+      // Gap: see idle's handler.
       setup.idleReporter.received()
       Behaviors.same
 
@@ -280,8 +280,8 @@ object SimulatedParticipant:
     case (_, delivery @ (_: Participant.ReceiveMessage | _: Participant.Kickoff)) =>
       generating(setup, received(setup, history, delivery), timers)
 
-    case (_, Participant.ReceiveEvents(_)) =>
-      // Gap: see idle's ReceiveEvents handler.
+    case (_, _: Participant.ReceiveEvents | _: Participant.ReceiveObserved) =>
+      // Gap: see idle's handler.
       setup.idleReporter.received()
       Behaviors.same
 

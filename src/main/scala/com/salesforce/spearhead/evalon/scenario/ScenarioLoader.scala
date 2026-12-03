@@ -93,6 +93,7 @@ object ScenarioLoader:
       _ <- validateConversationMembers(scenario)
       _ <- validateInitiators(scenario)
       _ <- validateObservations(scenario)
+      _ <- validateEmits(scenario)
       agent <- evaluated(scenario)
     yield agent
 
@@ -186,6 +187,26 @@ object ScenarioLoader:
         s"Observation(s) that would do nothing: ${problems.mkString("; ")}. " +
           "Check the names against `participants`, `conversations` and `event_sources`, and " +
           "that each observation lists what it observes under `observes`."
+      )
+    else Right(())
+
+  private def validateEmits(scenario: Scenario): Either[String, Unit] =
+    // The runner delivers only the event names a source declares, so a source that declares none,
+    // or a blank one, can never deliver anything, though it still makes an LLM call per message.
+    // Numbered from 1, like eval criteria, since the entry has no usable name.
+    val problems = scenario.eventSources.sortBy(_.name).flatMap { source =>
+      if source.emits.isEmpty then List(s"${source.name} declares no events")
+      else
+        source.emits.zipWithIndex.collect {
+          case (emit, i) if Text.isBlank(emit.event) =>
+            s"${source.name}: emit ${i + 1} has no event"
+        }
+    }
+    if problems.nonEmpty then
+      Left(
+        s"Event source(s) that could never deliver an event: ${problems.mkString("; ")}. " +
+          "Only event names a source lists under `emits` reach observers, so list each one " +
+          "as `- event: <name>`."
       )
     else Right(())
 
@@ -398,24 +419,42 @@ object ScenarioLoader:
     cursor.focus match
       case None => Right(Nil)
       case Some(json) =>
-        json.as[Map[String, Json]].left.map(_.getMessage).map { map =>
-          map.map { (name, esJson) =>
+        json.as[Map[String, Json]].left.map(_.getMessage).flatMap { map =>
+          val sources = map.toList.map { (name, esJson) =>
             val c = esJson.hcursor
-            val emits = c.downField("emits").as[List[Json]].getOrElse(Nil).map { ej =>
-              val ec = ej.hcursor
-              EventEmitConfig(
-                event = ec.downField("event").as[String].getOrElse(""),
-                schema = ec.downField("schema").as[Map[String, String]].getOrElse(Map.empty)
+            // A missing `emits` is no events, which validation rejects. One that isn't a list is
+            // an error here: read leniently, it would become no events too, and the message would
+            // blame a source that does list them. The value stays out of the error (see
+            // optionalText).
+            val emitsJson = c.downField("emits").focus.filterNot(_.isNull) match
+              case None => Right(Nil)
+              case Some(json) =>
+                json.asArray
+                  .map(_.toList)
+                  .toRight(
+                    s"Event source $name's `emits` must be a list, got ${json.name.toLowerCase}. " +
+                      "Write each event as `- event: <name>`."
+                  )
+            emitsJson.map { list =>
+              val emits = list.map { ej =>
+                val ec = ej.hcursor
+                EventEmitConfig(
+                  event = ec.downField("event").as[String].getOrElse(""),
+                  schema = ec.downField("schema").as[Map[String, String]].getOrElse(Map.empty)
+                )
+              }
+              EventSourceConfig(
+                name = name,
+                sourceType = c.downField("type").as[String].getOrElse("simulated"),
+                description = c.downField("description").as[String].getOrElse(""),
+                emits = emits,
+                className = c.downField("class_name").as[String].toOption
               )
             }
-            EventSourceConfig(
-              name = name,
-              sourceType = c.downField("type").as[String].getOrElse("simulated"),
-              description = c.downField("description").as[String].getOrElse(""),
-              emits = emits,
-              className = c.downField("class_name").as[String].toOption
-            )
-          }.toList
+          }
+          sources.foldLeft(Right(Nil): Either[String, List[EventSourceConfig]]) { (acc, s) =>
+            acc.flatMap(list => s.map(list :+ _))
+          }
         }
 
   private def decodeEvalCriteria(cursor: ACursor): Either[String, List[EvalCriterion]] =

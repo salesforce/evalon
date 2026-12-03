@@ -18,8 +18,8 @@ Then point a scenario's evaluated participant at it:
 """
 
 from fastapi import FastAPI
-from pydantic import BaseModel
-from typing import Any, Literal, Optional, Union
+from pydantic import BaseModel, Discriminator, Tag
+from typing import Annotated, Any, Literal, Optional, Union
 import uvicorn
 
 app = FastAPI()
@@ -55,7 +55,36 @@ class ToolUse(BaseModel):
     interaction: ToolInteraction
 
 
-HistoryEntry = Union[Turn, ToolUse]
+class Kickoff(BaseModel):
+    # Added in protocol_version "2": Evalon opening the conversation for us. Nobody's turn.
+    type: Literal["kickoff"]
+    conversation: str
+
+
+class Other(BaseModel):
+    # An entry type this server doesn't know, from a newer Evalon. Skip it; don't reject the step.
+    type: str
+
+
+KNOWN_TYPES = {"turn", "tool_use", "kickoff"}
+
+
+def entry_type(entry: Any) -> str:
+    # Pick the model by the type tag alone, before validating the rest. A known type then has to
+    # have its fields: a turn missing its content is an error, not an unknown entry to skip.
+    tag = entry.get("type") if isinstance(entry, dict) else getattr(entry, "type", None)
+    return tag if tag in KNOWN_TYPES else "other"
+
+
+HistoryEntry = Annotated[
+    Union[
+        Annotated[Turn, Tag("turn")],
+        Annotated[ToolUse, Tag("tool_use")],
+        Annotated[Kickoff, Tag("kickoff")],
+        Annotated[Other, Tag("other")],
+    ],
+    Discriminator(entry_type),
+]
 
 
 class Event(BaseModel):
@@ -100,6 +129,9 @@ def step(req: StepRequest):
     # A real agent would use req.template (and persona, goal) as or in its system prompt.
     #
     turns = [e for e in req.history if isinstance(e, Turn)]
+    if req.addressed and not turns:
+        # Only the kickoff so far: we open the conversation.
+        return send("Hello from the remote agent. How can I help?")
     if req.addressed:
         # Someone wrote to us in respond_in: echo their latest message there. Not "the latest
         # since our last message": one that arrived while we were answering is recorded before

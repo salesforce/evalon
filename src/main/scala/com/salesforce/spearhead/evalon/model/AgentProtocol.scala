@@ -23,13 +23,14 @@ import io.circe.syntax.*
 /**
  * A single entry in the simulation history passed to an agent.
  *
- * Either a conversational turn (someone said something) or a tool interaction the agent itself
- * performed in a prior step. Recording past tool work prevents the agent from re-executing actions
- * across steps.
+ * A conversational turn (someone said something), a tool interaction the agent itself performed in
+ * a prior step, or the kickoff: the harness opening a conversation for the agent, which is nobody's
+ * turn. Recording past tool work prevents the agent from re-executing actions across steps.
  */
 enum HistoryEntry:
   case Turn(conversation: String, sender: String, content: String, trace: Option[Json] = None)
   case ToolUse(conversation: String, interaction: ToolInteraction)
+  case Kickoff(conversation: String)
 
 object HistoryEntry:
   given Encoder[HistoryEntry] = Encoder.instance {
@@ -47,6 +48,8 @@ object HistoryEntry:
         "conversation" -> conversation.asJson,
         "interaction" -> interaction.asJson
       )
+    case HistoryEntry.Kickoff(conversation) =>
+      Json.obj("type" -> "kickoff".asJson, "conversation" -> conversation.asJson)
   }
   given Decoder[HistoryEntry] = Decoder.instance { c =>
     c.downField("type").as[String].flatMap {
@@ -62,6 +65,8 @@ object HistoryEntry:
           conversation <- c.downField("conversation").as[String]
           interaction <- c.downField("interaction").as[ToolInteraction]
         yield HistoryEntry.ToolUse(conversation, interaction)
+      case "kickoff" =>
+        c.downField("conversation").as[String].map(HistoryEntry.Kickoff(_))
       case other =>
         Left(DecodingFailure(s"Unknown history entry type: $other", c.history))
     }

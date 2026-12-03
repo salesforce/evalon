@@ -25,7 +25,7 @@ import org.apache.pekko.actor.typed.scaladsl.{ActorContext, Behaviors}
 import org.apache.pekko.actor.typed.{ActorRef, Behavior}
 
 import com.salesforce.spearhead.evalon.agent.{Agent, AgentStep}
-import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry, Message}
+import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry}
 
 /**
  * Wraps the Agent trait as a Pekko actor, bridging actor messages to Future-based calls.
@@ -57,10 +57,14 @@ object EvaluatedAgent:
 
   private type Delivery = Participant.ReceiveMessage | Participant.Kickoff
 
-  /** A delivered message and its conversation, with a kickoff read as the system's opening turn. */
-  private def delivered(delivery: Delivery): (Message, String) = delivery match
-    case Participant.ReceiveMessage(msg, conversation) => (msg, conversation)
-    case Participant.Kickoff(conversation) => (Participant.KickoffMessage, conversation)
+  /** A delivery to the agent in its own conversation, as a history entry, and that conversation. */
+  private def delivered(delivery: Delivery): (HistoryEntry, String) = delivery match
+    case Participant.ReceiveMessage(msg, conversation) =>
+      (HistoryEntry.Turn(conversation, msg.sender, msg.content, msg.trace), conversation)
+    case Participant.Kickoff(conversation) => (HistoryEntry.Kickoff(conversation), conversation)
+
+  private def observed(obs: Participant.ReceiveObserved): HistoryEntry =
+    HistoryEntry.Turn(obs.conversation, obs.message.sender, obs.message.content, obs.message.trace)
 
   /**
    * `agentName` is the participant's scenario key, which the runner counts deliveries under.
@@ -89,15 +93,13 @@ object EvaluatedAgent:
     // Every delivery while idle starts a step, so idle is reported when that step finishes.
     case (ctx, delivery: Delivery) =>
       reporter.received()
-      val (msg, conversation) = delivered(delivery)
-      val newHistory =
-        history :+ HistoryEntry.Turn(conversation, msg.sender, msg.content, msg.trace)
+      val (entry, conversation) = delivered(delivery)
       startStep(
         agent,
         runner,
         agentName,
         ownConversation,
-        newHistory,
+        history :+ entry,
         events = Nil,
         respondIn = conversation,
         addressed = conversation == ownConversation,
@@ -105,16 +107,32 @@ object EvaluatedAgent:
         ctx
       )
 
-    case (ctx, Participant.ReceiveEvents(events)) =>
+    // An observed message is history, not an event, but the agent still gets to react to it: in
+    // its own conversation, unaddressed.
+    case (ctx, obs: Participant.ReceiveObserved) =>
       reporter.received()
-      val (newHistory, systemEvents) = absorbEvents(history, events)
       startStep(
         agent,
         runner,
         agentName,
         ownConversation,
-        newHistory,
-        events = systemEvents,
+        history :+ observed(obs),
+        events = Nil,
+        respondIn = ownConversation,
+        addressed = false,
+        NothingPending,
+        ctx
+      )
+
+    case (ctx, Participant.ReceiveEvents(events)) =>
+      reporter.received()
+      startStep(
+        agent,
+        runner,
+        agentName,
+        ownConversation,
+        history,
+        events = events,
         respondIn = ownConversation,
         addressed = false,
         NothingPending,
@@ -123,24 +141,6 @@ object EvaluatedAgent:
 
     case (_, _: AgentResult) => Behaviors.same // stale result after state transition
   }
-
-  /**
-   * Split observed events: conversation_message events become history turns; other events stay as
-   * system events. This keeps the agent's view of the world durable across steps.
-   */
-  private def absorbEvents(
-      history: List[HistoryEntry],
-      events: List[Event]
-  ): (List[HistoryEntry], List[Event]) =
-    val (convEvents, systemEvents) = events.partition(_.name == Event.ConversationMessage)
-    val turns = convEvents.map { e =>
-      val conv = e.data.get("conversation").flatMap(_.asString).getOrElse("unknown")
-      val sender = e.data.get("sender").flatMap(_.asString).getOrElse("unknown")
-      val content = e.data.get("content").flatMap(_.asString).getOrElse("")
-      val trace = e.data.get("trace")
-      HistoryEntry.Turn(conv, sender, content, trace)
-    }
-    (history ++ turns, systemEvents)
 
   /**
    * Append the agent's own outgoing action to history so future steps can see what the agent has
@@ -171,28 +171,24 @@ object EvaluatedAgent:
   )(using reporter: IdleReporter): Behavior[Participant.Command | AgentResult] = Behaviors.receive {
     case (_, delivery: Delivery) =>
       reporter.received()
-      val (msg, conversation) = delivered(delivery)
-      val newHistory =
-        history :+ HistoryEntry.Turn(conversation, msg.sender, msg.content, msg.trace)
+      val (entry, conversation) = delivered(delivery)
       val newPending = pending.copy(
         conversations = pending.conversations + conversation,
         addressed = pending.addressed || conversation == ownConversation
       )
-      generating(agent, runner, agentName, ownConversation, newHistory, newPending)
+      generating(agent, runner, agentName, ownConversation, history :+ entry, newPending)
+
+    case (_, obs: Participant.ReceiveObserved) =>
+      reporter.received()
+      // History, not a pending event, so on its own it wouldn't trigger another step. Queue one in
+      // the agent's own conversation, as idle does, so the agent gets to react to it.
+      val newPending = pending.copy(conversations = pending.conversations + ownConversation)
+      generating(agent, runner, agentName, ownConversation, history :+ observed(obs), newPending)
 
     case (_, Participant.ReceiveEvents(events)) =>
       reporter.received()
-      val (newHistory, systemEvents) = absorbEvents(history, events)
-      // Observed conversation messages become history, not pending events, so on their own they
-      // would not trigger another step. Queue one in the agent's direct conversation (matching
-      // idle's handling) so the agent gets to react to what it observed mid-step.
-      val observedTurns = events.exists(_.name == Event.ConversationMessage)
-      val newConversations =
-        if observedTurns then pending.conversations + ownConversation
-        else pending.conversations
-      val newPending =
-        pending.copy(conversations = newConversations, events = pending.events ++ systemEvents)
-      generating(agent, runner, agentName, ownConversation, newHistory, newPending)
+      val newPending = pending.copy(events = pending.events ++ events)
+      generating(agent, runner, agentName, ownConversation, history, newPending)
 
     case (ctx, AgentResult(Failure(e), _)) =>
       // A failed step is an infrastructure failure, not agent behavior. Surface it to the runner

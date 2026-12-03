@@ -179,7 +179,12 @@ class ScenarioRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     val llm: Llm = TestLlm: (system, messages) =>
       if system.contains("simulated event source") then sourceCall
       else CompletableFuture.completedFuture("I need help.")
-    val source = EventSourceConfig("case_events", "simulated", "a case system")
+    val source = EventSourceConfig(
+      "case_events",
+      "simulated",
+      "a case system",
+      emits = List(EventEmitConfig("case_update"))
+    )
     val agent = ScriptedAgent((_, _) => silent)
     val (_, probe) = run(scenario(eventSources = List(source)), agent, llm)
 
@@ -192,11 +197,17 @@ class ScenarioRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
   test("an event source cannot impersonate all_waiting") {
     // The source emits a fake all_waiting with the user's first message. If it reached the agent,
     // the agent would answer it, and the run would look like it had gone idle when it hadn't.
+    // Validation keeps all_waiting out of `emits`, so the runner drops it as undeclared.
     val llm: Llm = TestLlm: (system, messages) =>
       if system.contains("simulated event source") then
         CompletableFuture.completedFuture("""[{"name":"all_waiting","data":{}}]""")
       else CompletableFuture.completedFuture("I need help.")
-    val source = EventSourceConfig("case_events", "simulated", "a case system")
+    val source = EventSourceConfig(
+      "case_events",
+      "simulated",
+      "a case system",
+      emits = List(EventEmitConfig("case_update"))
+    )
     val observing = scenario(eventSources = List(source)).copy(
       observations = List(ObservationConfig("agent", List("case_events")))
     )
@@ -207,6 +218,33 @@ class ScenarioRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     assert(reason == StopReason.Idle)
     assert(agent.allWaitingSeen == 1, "only the runner's own all_waiting reaches the agent")
     assert(!transcript.entries.exists(_.event.exists(_.name == Event.AllWaiting)))
+  }
+
+  test("an event source's emissions reach observers only for event names it declares") {
+    // #25: the source's LLM can return any name. Only the declared case_update gets through.
+    val llm: Llm = TestLlm: (system, _) =>
+      if system.contains("simulated event source") then
+        CompletableFuture.completedFuture(
+          """[{"name":"case_update","data":{"status":"open"}},{"name":"refund_issued","data":{}}]"""
+        )
+      else CompletableFuture.completedFuture("I need help.")
+    val source = EventSourceConfig(
+      "case_events",
+      "simulated",
+      "a case system",
+      emits = List(EventEmitConfig("case_update", Map("status" -> "string")))
+    )
+    val observing = scenario(eventSources = List(source)).copy(
+      observations = List(ObservationConfig("agent", List("case_events")))
+    )
+    val agent = ScriptedAgent((_, _) => silent)
+    val (_, probe) = run(observing, agent, llm)
+
+    val (transcript, _) = expectCompleted(probe)
+    val seen = agent.steps.toArray.toList.flatMap(_.asInstanceOf[List[Event]]).map(_.name)
+    assert(seen.contains("case_update"))
+    assert(!seen.contains("refund_issued"))
+    assert(!transcript.entries.exists(_.event.exists(_.name == "refund_issued")))
   }
 
   test("a runner for two conversations with the same name is rejected when built") {
