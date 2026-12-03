@@ -74,7 +74,10 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
         CompletableFuture.completedFuture(AgentReply.send("hello", """{"intent":"greet"}""")),
       "agent"
     )
-    Await.result(agent.step(AgentStep(Nil, Nil, "chat", addressed = true)), 5.seconds) match
+    Await.result(
+      agent.step(AgentStep(Nil, Nil, "chat", addressed = true, name = "agent")),
+      5.seconds
+    ) match
       case Action.Send(msg, _) =>
         assert(msg.content == "hello")
         assert(msg.trace.contains(Json.obj("intent" -> "greet".asJson)))
@@ -108,7 +111,10 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     val history = List(
       HistoryEntry.Turn("chat", "end_user", "hi", Some(Json.obj("k" -> Json.fromString("v"))))
     )
-    Await.result(agent.step(AgentStep(history, Nil, "chat", addressed = true)), 5.seconds)
+    Await.result(
+      agent.step(AgentStep(history, Nil, "chat", addressed = true, name = "agent")),
+      5.seconds
+    )
     assert(captured == """{"k":"v"}""")
   }
 
@@ -120,7 +126,10 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
       "agent"
     )
     intercept[IllegalArgumentException] {
-      Await.result(agent.step(AgentStep(Nil, Nil, "chat", addressed = true)), 5.seconds)
+      Await.result(
+        agent.step(AgentStep(Nil, Nil, "chat", addressed = true, name = "agent")),
+        5.seconds
+      )
     }
   }
 

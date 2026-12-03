@@ -72,6 +72,9 @@ class StepRequest(BaseModel):
     # events (such as all_waiting), not by a message to the agent. A version "1" request doesn't
     # have it, hence the default.
     addressed: bool = True
+    # Added in "2": the evaluated participant's name, the sender of our own turns in history.
+    # Version "1" had no such field, and the agent was usually called "agent".
+    name: str = "agent"
     # Added in "2": the evaluated participant's prompt fields, each omitted when unset.
     template: Optional[str] = None
     persona: Optional[str] = None
@@ -83,6 +86,7 @@ def send(content: str) -> dict:
     return {
         "action": {
             "type": "send",
+            # Evalon sets the sender to the evaluated participant's name, whatever we put here.
             "message": {"sender": "agent", "content": content},
             "tool_interactions": [],
         }
@@ -100,7 +104,7 @@ def step(req: StepRequest):
         # Someone wrote to us in respond_in: echo their latest message there. Not "the latest
         # since our last message": one that arrived while we were answering is recorded before
         # our answer, so that scan would miss it.
-        said = [t for t in turns if t.conversation == req.respond_in and t.sender != "agent"]
+        said = [t for t in turns if t.conversation == req.respond_in and t.sender != req.name]
         last = said[-1].content if said else "(no prior message)"
         return send(f"Echo from remote agent: {last}")
     # Not addressed, but there may be something new in a conversation we observe. An assist agent
@@ -109,7 +113,7 @@ def step(req: StepRequest):
     # were answering. A real agent would read the whole history instead.
     new = []
     for t in reversed(turns):
-        if t.sender == "agent":
+        if t.sender == req.name:
             break
         new.append(t)
     if new:

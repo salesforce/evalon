@@ -51,6 +51,7 @@ class RemoteAgent(
       events = request.events,
       respondIn = request.respondIn,
       addressed = request.addressed,
+      name = request.name,
       prompt = prompt
     )
     sendWithRetry(body.asJson.noSpaces)

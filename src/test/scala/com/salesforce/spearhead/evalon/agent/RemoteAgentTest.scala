@@ -36,7 +36,11 @@ class RemoteAgentTest extends AnyFunSuite:
   private val endResponse = """{"action":{"type":"end"}}"""
 
   /** Steps a RemoteAgent once against a stub server and returns the JSON body it posted. */
-  private def postedBody(prompt: RemoteAgent.Prompt, addressed: Boolean): Json =
+  private def postedBody(
+      prompt: RemoteAgent.Prompt,
+      addressed: Boolean,
+      name: String = "agent"
+  ): Json =
     @volatile var body = Option.empty[String]
     val backend = BackendStub.asynchronousFuture.whenAnyRequest.thenRespondF { request =>
       body = request.body match
@@ -45,7 +49,7 @@ class RemoteAgentTest extends AnyFunSuite:
       scala.concurrent.Future.successful(ResponseStub.adjust(endResponse))
     }
     val agent = RemoteAgent("http://agent.test", backend, prompt)
-    val step = AgentStep(Nil, Nil, respondIn = "chat", addressed = addressed)
+    val step = AgentStep(Nil, Nil, respondIn = "chat", addressed = addressed, name = name)
     assert(Await.result(agent.step(step), 5.seconds) == Action.End)
     parse(body.getOrElse(fail("no request body"))).fold(e => fail(e.getMessage), identity)
 
@@ -54,6 +58,12 @@ class RemoteAgentTest extends AnyFunSuite:
       val json = postedBody(RemoteAgent.Prompt(), addressed)
       assert(json.hcursor.get[Boolean]("addressed") == Right(addressed), json)
     }
+  }
+
+  test("a step tells the remote agent its own name, so it can find its turns in the history") {
+    // The agent's turns carry the evaluated participant's name as sender, whatever it is.
+    val json = postedBody(RemoteAgent.Prompt(), addressed = true, name = "concierge")
+    assert(json.hcursor.get[String]("name") == Right("concierge"), json)
   }
 
   test("blank prompt fields from a direct caller are omitted, and set ones trimmed") {
@@ -80,7 +90,7 @@ class RemoteAgentTest extends AnyFunSuite:
     assert(bare.hcursor.get[String]("protocol_version") == Right("2"), bare)
     val keys = bare.asObject.map(_.keys.toSet).getOrElse(Set.empty)
     assert(
-      keys == Set("protocol_version", "history", "events", "respond_in", "addressed"),
+      keys == Set("protocol_version", "history", "events", "respond_in", "addressed", "name"),
       bare
     )
   }

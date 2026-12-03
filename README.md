@@ -101,7 +101,7 @@ sbt 'set ThisBuild / version := "0.1.0-LOCAL-SNAPSHOT"' publishLocal
 
 Evalon can evaluate agent implementations written in any language by proxying the `Agent` trait over HTTP. To use a remote agent, set an `endpoint:` on the evaluated participant in the scenario YAML — Evalon will construct a `RemoteAgent` instead of `ClaudeAgent`.
 
-The agent server implements one endpoint, `POST /v1/step`. Each request carries the full conversation history (turns and prior tool uses), accumulated system events, the conversation the response should target, whether the agent was addressed, and the evaluated participant's `template`, `persona` and `goal`. Evalon owns history; the server is stateless. The server runs its own tools and reports the trace in the response.
+The agent server implements one endpoint, `POST /v1/step`. Each request carries the full conversation history (turns and prior tool uses), accumulated system events, the conversation the response should target, whether the agent was addressed, the evaluated participant's name, and its `template`, `persona` and `goal`. Evalon owns history; the server is stateless. The server runs its own tools and reports the trace in the response.
 
 Wire format (request):
 ```json
@@ -115,12 +115,13 @@ Wire format (request):
   "events": [{"name": "case_created", "data": {...}}],
   "respond_in": "support_chat",
   "addressed": true,
+  "name": "agent",
   "template": "You are an AI assistant helping a support representative...",
   "persona": "...",
   "goal": "..."
 }
 ```
-`addressed` is true when something was said to the agent in its own conversation (a message or the kickoff) since its last step. When it is false, the step was woken only by observed traffic or events such as `all_waiting`, and an empty message (which sends nothing) is a normal answer. Not being addressed doesn't mean nothing needs saying: an assist agent that waits to be addressed may never be, so the example server below comments on new observed messages and stays silent only when nothing new was said. `template`, `persona` and `goal` are omitted when the scenario doesn't set them; what to do with them is the server's choice. `protocol_version` 2 added `addressed`, `template`, `persona` and `goal`. Version 1 requests, from older Evalon versions, have none of them, so a server that accepts both should treat a missing `addressed` as true. A server must ignore fields it doesn't know.
+`addressed` is true when something was said to the agent in its own conversation (a message or the kickoff) since its last step. When it is false, the step was woken only by observed traffic or events such as `all_waiting`, and an empty message (which sends nothing) is a normal answer. Not being addressed doesn't mean nothing needs saying: an assist agent that waits to be addressed may never be, so the example server below comments on new observed messages and stays silent only when nothing new was said. `name` is the evaluated participant's name, the `sender` of the agent's own turns in `history`, whatever the server put in its response's `sender`. A stateless server needs it to tell its own turns from everyone else's. `template`, `persona` and `goal` are omitted when the scenario doesn't set them; what to do with them is the server's choice. `protocol_version` 2 added `addressed`, `name`, `template`, `persona` and `goal`. Version 1 requests, from older Evalon versions, have none of them, so a server that accepts both should treat a missing `addressed` as true. A server must ignore fields it doesn't know.
 
 Wire format (response):
 ```json
@@ -142,7 +143,7 @@ A Java `SimpleAgent` can attach the same generation trace as an optional JSON st
 AgentReply.send(content, objectMapper.writeValueAsString(traceMap));
 ```
 
-A minimal Python server (FastAPI, ~120 lines) lives at [`examples/remote_agent_python/server.py`](examples/remote_agent_python/server.py). With [`uv`](https://github.com/astral-sh/uv) installed:
+A minimal Python server (FastAPI, ~130 lines) lives at [`examples/remote_agent_python/server.py`](examples/remote_agent_python/server.py). With [`uv`](https://github.com/astral-sh/uv) installed:
 
 ```bash
 uv run examples/remote_agent_python/server.py

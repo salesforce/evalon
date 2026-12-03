@@ -261,7 +261,7 @@ object EvaluatedAgent:
       pending: Pending,
       ctx: ActorContext[Participant.Command | AgentResult]
   )(using IdleReporter): Behavior[Participant.Command | AgentResult] =
-    ctx.pipeToSelf(safeStep(agent, history, events, respondIn, addressed))(
+    ctx.pipeToSelf(safeStep(agent, agentName, history, events, respondIn, addressed))(
       AgentResult(_, respondIn)
     )
     generating(agent, runner, agentName, ownConversation, history, pending)
@@ -273,13 +273,14 @@ object EvaluatedAgent:
    */
   private def safeStep(
       agent: Agent,
+      agentName: String,
       history: List[HistoryEntry],
       events: List[Event],
       respondIn: String,
       addressed: Boolean
   ): Future[Action] =
     try
-      val result = agent.step(AgentStep(history, events, respondIn, addressed))
+      val result = agent.step(AgentStep(history, events, respondIn, addressed, agentName))
       if result == null then Future.failed(NullPointerException("Agent.step returned null"))
       else result
     catch case NonFatal(e) => Future.failed(e)

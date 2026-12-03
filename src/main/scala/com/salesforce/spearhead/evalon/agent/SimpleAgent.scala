@@ -78,10 +78,10 @@ trait SimpleAgent:
 
 object SimpleAgent:
   def toAgent(simpleAgent: SimpleAgent, agentName: String)(using ExecutionContext): Agent =
-    // `addressed` isn't passed on: SimpleAgent keeps its smaller Java-facing signature.
+    // `addressed` and `name` aren't passed on: SimpleAgent keeps its smaller Java-facing signature.
     new Agent:
       def step(request: AgentStep): Future[Action] =
-        val AgentStep(history, events, respondIn, _) = request
+        val AgentStep(history, events, respondIn, _, _) = request
         val turns = history.collect { case HistoryEntry.Turn(c, s, content, trace) =>
           HistoryTurn(c, s, content, Optional.ofNullable(trace.map(_.noSpaces).orNull))
         }.asJava

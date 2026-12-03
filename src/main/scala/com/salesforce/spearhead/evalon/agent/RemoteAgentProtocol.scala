@@ -26,11 +26,13 @@ import com.salesforce.spearhead.evalon.model.{Action, Event, HistoryEntry, Text}
  * Wire format for `POST /v1/step`.
  *
  * Mirrors the in-process `AgentStep`, plus the evaluated participant's prompt fields and a
- * `protocol_version`. The prompt fields are omitted when unset; `addressed` is always sent.
+ * `protocol_version`. The prompt fields are omitted when unset; `addressed` and `name` are always
+ * sent. `name` is the sender of the agent's own turns in `history`, so a stateless server can tell
+ * them apart from everyone else's.
  *
- * Version 2 added `addressed`, `template`, `persona` and `goal`. A version 1 request has none of
- * them, so a server that accepts both should read a missing `addressed` as true. A server must
- * ignore fields it doesn't know.
+ * Version 2 added `addressed`, `name`, `template`, `persona` and `goal`. A version 1 request has
+ * none of them, so a server that accepts both should read a missing `addressed` as true. A server
+ * must ignore fields it doesn't know.
  */
 case class StepRequest(
     protocolVersion: String,
@@ -38,6 +40,7 @@ case class StepRequest(
     events: List[Event],
     respondIn: String,
     addressed: Boolean,
+    name: String,
     prompt: RemoteAgent.Prompt = RemoteAgent.Prompt()
 )
 
@@ -52,6 +55,7 @@ object StepRequest:
         "events" -> r.events.asJson,
         "respond_in" -> r.respondIn.asJson,
         "addressed" -> r.addressed.asJson,
+        "name" -> r.name.asJson,
         // Read here, not only in Prompt.of: a caller can build a Prompt with blank fields.
         "template" -> Text.present(r.prompt.template).asJson,
         "persona" -> Text.present(r.prompt.persona).asJson,
