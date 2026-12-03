@@ -230,7 +230,7 @@ class EvaluatorTest extends AnyFunSuite:
           name = "quality",
           description = "quality",
           criterionType = CriterionType.Scored,
-          requireToolCall = false,
+          requireToolCall = false
         )
       )
     )

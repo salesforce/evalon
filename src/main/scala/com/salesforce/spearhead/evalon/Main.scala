@@ -39,15 +39,25 @@ object Main:
 Use the available tools to help resolve the customer's issue. Always confirm important actions with the customer before and after performing them."""
 
   /**
-   * The built-in agent's system prompt: the evaluated participant's `template`, or the default.
-   * Remote agents and `EvalonRunner` callers bring their own agent, so this applies only here.
+   * The built-in agent's system prompt: the evaluated participant's `template`, which replaces
+   * everything, as it does for a simulated participant. Otherwise the default, followed by the
+   * participant's `persona` and `goal` when they are set. Remote agents and `EvalonRunner` callers
+   * bring their own agent, so this applies only here.
    */
   def agentSystemPrompt(scenario: Scenario): String =
     ScenarioLoader
       .evaluated(scenario)
       .toOption
-      .flatMap(agent => Text.present(scenario.participants(agent.name).template))
-      .getOrElse(DefaultAgentSystemPrompt)
+      .map(agent => scenario.participants(agent.name)) match
+      case None => DefaultAgentSystemPrompt
+      case Some(config) =>
+        Text.present(config.template).getOrElse {
+          val lines = List(
+            Text.present(Some(config.persona)).map(p => s"Your persona: $p"),
+            Text.present(Some(config.goal)).map(g => s"Your goal: $g")
+          ).flatten
+          (DefaultAgentSystemPrompt :: lines).mkString("\n\n")
+        }
 
   private def evaluatedConfig(scenario: Scenario): Option[ParticipantConfig] =
     scenario.participants.values.find(_.participantType == ParticipantType.Evaluated)

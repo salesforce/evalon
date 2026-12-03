@@ -79,6 +79,34 @@ class MainTest extends AnyFunSuite:
     )
   }
 
+  test("the evaluated participant's persona and goal follow the default prompt when set") {
+    def withPersona(persona: String, goal: String, template: Option[String] = None) =
+      val base = scenario(template, Nil)
+      Main.agentSystemPrompt(
+        base.copy(participants =
+          base.participants.updated(
+            "agent",
+            base.participants("agent").copy(persona = persona, goal = goal)
+          )
+        )
+      )
+    assert(
+      withPersona(" A calm hotel agent\n", "Resolve the cancellation") ==
+        s"${Main.DefaultAgentSystemPrompt}\n\nYour persona: A calm hotel agent\n\n" +
+        "Your goal: Resolve the cancellation"
+    )
+    assert(
+      withPersona("", "Resolve the cancellation") ==
+        s"${Main.DefaultAgentSystemPrompt}\n\nYour goal: Resolve the cancellation"
+    )
+    assert(withPersona("  ", "\u200b") == Main.DefaultAgentSystemPrompt)
+    // A template replaces everything, as it does for a simulated participant.
+    assert(
+      withPersona("A calm hotel agent", "Resolve it", Some("You coach the rep.")) ==
+        "You coach the rep."
+    )
+  }
+
   test("a blank endpoint in a scenario built in code is no endpoint") {
     // The loader drops a blank endpoint, but a scenario built in code doesn't go through it.
     def withEndpoint(endpoint: Option[String]) =

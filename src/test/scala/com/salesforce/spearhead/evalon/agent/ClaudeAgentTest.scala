@@ -69,12 +69,16 @@ class ClaudeAgentTest extends AnyFunSuite:
         fail(s"expected Action.Send, got $other")
   }
 
-  /** A client that answers with `reply` and records each request's last message. */
+  /**
+   * A client that answers with `reply` and records each request's last message and system prompt.
+   */
   private class RecordingClient(reply: String)
       extends AnthropicClient("http://unused", "unused", backend = null):
     @volatile var lastPrompt: String = ""
+    @volatile var lastSystem: String = ""
     override def createMessage(request: CreateMessageRequest): Future[CreateMessageResponse] =
       lastPrompt = request.messages.last.hcursor.get[String]("content").getOrElse("")
+      lastSystem = request.system
       Future.successful(
         CreateMessageResponse(
           id = "resp",
@@ -99,6 +103,25 @@ class ClaudeAgentTest extends AnyFunSuite:
     assert(prompt(addressed = true) == """[system]: Respond now in the "chat" conversation.""")
     assert(!prompt(addressed = true).contains(Signals.NoAction))
     assert(prompt(addressed = false).contains(Signals.NoAction))
+  }
+
+  test("the model is told which sender in the history is itself, whatever the prompt says") {
+    // The agent's own turns reach the model tagged with its name, like everyone else's.
+    val client = RecordingClient("Sure.")
+    val agent = ClaudeAgent(Map.empty, client, systemPrompt = "You coach the rep.")
+    val turns = List(
+      HistoryEntry.Turn("assist", "representative", "Customer wants a refund"),
+      HistoryEntry.Turn("assist", "concierge", "Check the order first")
+    )
+    val action = Await.result(
+      agent.step(AgentStep(turns, Nil, "assist", addressed = true, name = "concierge")),
+      5.seconds
+    )
+    assert(client.lastSystem.startsWith("You coach the rep.\n\n"), client.lastSystem)
+    assert(client.lastSystem.contains("[concierge in ...]"), client.lastSystem)
+    action match
+      case Action.Send(message, _) => assert(message.sender == "concierge")
+      case other => fail(s"expected Action.Send, got $other")
   }
 
   test("[NO_ACTION] on an unaddressed step sends nothing") {
