@@ -61,6 +61,14 @@ object SimulatedParticipant:
   ):
     def observesAnything: Boolean = observed.nonEmpty || observesEvents
 
+    /**
+     * Whether `end_conversation` is offered. It ends the whole run, so only a participant that is
+     * in a conversation with someone else may call it: one whose conversations have no other
+     * members (a supervisor posting to whoever observes it) would end conversations it isn't part
+     * of.
+     */
+    val canEnd: Boolean = conversations.exists(_.between.exists(_ != config.name))
+
   /**
    * What a timeline line is: a message in one of the participant's conversations, the runner
    * opening one of them (not anyone's message), a message in a conversation it only observes, or an
@@ -275,7 +283,7 @@ object SimulatedParticipant:
       val request = LlmRequest(
         system = buildSystemPrompt(setup, started),
         messages = List(ChatMessage.user(timeline)),
-        tools = turnTools(allowed)
+        tools = turnTools(allowed, setup.canEnd)
       )
       call(setup, request, allowed, attempt = 0, ctx)
       generating(setup, history.markSeen(shown), timers)
@@ -308,7 +316,7 @@ object SimulatedParticipant:
       fail(setup, cause)
 
     case (ctx, TurnResult(request, allowed, attempt, Success(response))) =>
-      parseTurn(response, allowed) match
+      parseTurn(response, allowed, setup.canEnd) match
         case Left(problem) if attempt < MaxRetries =>
           ctx.log.warn("{} made invalid tool calls, retrying: {}", setup.config.name, problem)
           call(setup, withRetryNote(request, problem), allowed, attempt + 1, ctx)
@@ -370,12 +378,13 @@ object SimulatedParticipant:
   /** The turn's actions, or why its tool calls are invalid. */
   private[actor] def parseTurn(
       response: LlmResponse,
-      allowed: List[String]
+      allowed: List[String],
+      canEnd: Boolean
   ): Either[String, List[TurnAction]] =
     // Calls after end_conversation never run (the run ends), so they aren't validated: an invalid
-    // one must not cancel a valid ending.
+    // one must not cancel a valid ending. An end_conversation that wasn't offered ends nothing.
     val all = Option(response.toolCalls).getOrElse(Nil)
-    val endAt = all.indexWhere(_.name == EndConversation)
+    val endAt = if canEnd then all.indexWhere(_.name == EndConversation) else -1
     val calls = if endAt >= 0 then all.take(endAt + 1) else all
     val parsed = calls.map { call =>
       val arguments = Option(call.arguments).getOrElse(Json.Null)
@@ -395,7 +404,12 @@ object SimulatedParticipant:
               Right(TurnAction.Send(conv, text.trim))
             case _ =>
               Left(s"$SendMessage needs a conversation and non-empty text, got ${call.arguments}")
-        case EndConversation => Right(TurnAction.End)
+        case EndConversation if canEnd => Right(TurnAction.End)
+        case EndConversation =>
+          Left(
+            s"$EndConversation isn't available to you: none of your conversations has another " +
+              "member, so ending isn't yours to decide"
+          )
         case other => Left(s"unknown tool $other")
     }
     val problems = parsed.collect { case Left(problem) => problem }
@@ -411,8 +425,8 @@ object SimulatedParticipant:
       request.messages.init :+ ChatMessage.user(request.messages.last.content + note)
     )
 
-  private def turnTools(allowed: List[String]): List[LlmTool] =
-    List(
+  private def turnTools(allowed: List[String], canEnd: Boolean): List[LlmTool] =
+    val send =
       LlmTool(
         SendMessage,
         "Send a message in one of your conversations. Only that conversation's participants " +
@@ -432,14 +446,14 @@ object SimulatedParticipant:
           ),
           "required" -> List("conversation", "text").asJson
         )
-      ),
-      LlmTool(
-        EndConversation,
-        "End the whole simulation. Only when your goal is achieved or the others have clearly " +
-          "wrapped up.",
-        Json.obj("type" -> "object".asJson, "properties" -> Json.obj())
       )
+    val end = LlmTool(
+      EndConversation,
+      "End the whole simulation. Only when your goal is achieved or the others have clearly " +
+        "wrapped up.",
+      Json.obj("type" -> "object".asJson, "properties" -> Json.obj())
     )
+    if canEnd then List(send, end) else List(send)
 
   /**
    * The `shown` lines as one transcript, tagged with sender and conversation, or with the event's
@@ -511,6 +525,13 @@ ${list.mkString("\n")}"""
         "when someone writes to you, or when something new appears in what you observe"
       else "when someone writes to you"
 
+    val ending =
+      if setup.canEnd then
+        s"""
+
+Call $EndConversation ONLY when the conversation is genuinely complete: your goal has been achieved or the other party has clearly wrapped up. Never end while you are mid-task, waiting for information, or correcting yourself. When in doubt, do not end."""
+      else ""
+
     // How the harness works: included with or without a template, like the [END] rule used to be.
     val harness =
       s"""You are in these conversations:
@@ -518,9 +539,7 @@ ${conversationList.mkString("\n")}$observedList
 
 You see all of them in one timeline, in order. Each line is tagged [sender in conversation]; your own lines are tagged [you in conversation], and lines marked (new) arrived since your last turn.$tagsNote
 
-To send a message, call $SendMessage with the conversation and the text. A message reaches only the participants of that conversation, so address them, not participants of your other conversations. You may call $SendMessage several times in one turn, for example to answer in one conversation and ask something in another. If nothing needs saying, call no tool: you stay silent, and get another turn $wakes. Text outside tool calls is never delivered.
-
-Call $EndConversation ONLY when the conversation is genuinely complete: your goal has been achieved or the other party has clearly wrapped up. Never end while you are mid-task, waiting for information, or correcting yourself. When in doubt, do not end."""
+To send a message, call $SendMessage with the conversation and the text. A message reaches only the participants of that conversation, so address them, not participants of your other conversations. You may call $SendMessage several times in one turn, for example to answer in one conversation and ask something in another. If nothing needs saying, call no tool: you stay silent, and get another turn $wakes. Text outside tool calls is never delivered.$ending"""
 
     Text.present(config.template) match
       case Some(template) => s"$template\n\n$harness"

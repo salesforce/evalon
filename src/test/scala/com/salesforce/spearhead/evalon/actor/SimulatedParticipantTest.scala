@@ -599,14 +599,63 @@ class SimulatedParticipantTest extends AnyFunSuite with BeforeAndAfterAll:
   }
 
   test("end_conversation after observations ends in the participant's own conversation") {
+    // A supervisor who also talks with a manager may end the run, but never in what it observes.
+    val llm = ControlledLlm()
+    val withManager = supervised.updated(
+      "escalations",
+      ConversationConfig("escalations", List("supervisor", "manager"))
+    )
+    val runner = testKit.createTestProbe[ScenarioRunner.Command]()
+    val supervisor = testKit.spawn(
+      SimulatedParticipant(
+        ParticipantConfig("supervisor"),
+        llm,
+        runner.ref,
+        withManager,
+        Set("support_chat")
+      )
+    )
+    expectIdle(runner)
+
+    supervisor ! Participant.ReceiveMessage(Message("manager", "Handled?"), "escalations")
+    llm.nextCall().reply(send("escalations", "Yes."))
+    expectResponse(runner)
+    expectIdle(runner)
+    supervisor ! observed("end_user", "Thanks, that's all.")
+    llm.nextCall().reply(end)
+    val ending = expectResponse(runner)
+    assert(ending.conversation == "escalations")
+    assert(ending.action == Action.End)
+  }
+
+  test("a participant with no one to talk to isn't offered end_conversation") {
+    // The supervisor's only conversation has no other member: ending would end the customer's chat.
     val llm = ControlledLlm()
     val (supervisor, runner) = spawnSupervisor(llm)
 
     supervisor ! observed("end_user", "Thanks, that's all.")
-    llm.nextCall().reply(end)
-    val ending = expectResponse(runner)
-    assert(ending.conversation == "supervisor_guidance")
-    assert(ending.action == Action.End)
+    val turn = llm.nextCall()
+    assert(turn.request.tools.map(_.name) == List("send_message"))
+    assert(!turn.request.system.contains("end_conversation"), turn.request.system)
+    turn.reply()
+    expectIdle(runner)
+  }
+
+  test("an end_conversation that wasn't offered is retried, then fails the run, never ends it") {
+    val llm = ControlledLlm()
+    val (supervisor, runner) = spawnSupervisor(llm)
+
+    supervisor ! observed("end_user", "Thanks, that's all.")
+    // A send before it is rejected with it: the turn is retried as a whole.
+    llm.nextCall().reply(send("supervisor_guidance", "Done here."), end)
+    val retry = llm.nextCall()
+    assert(retry.timeline.contains("end_conversation isn't available to you"), retry.timeline)
+    retry.reply(end)
+    runner.fishForMessagePF(5.seconds) {
+      case _: ScenarioRunner.Idle => FishingOutcomes.continueAndIgnore
+      case _: ScenarioRunner.ParticipantFailed => FishingOutcomes.complete
+      case other => FishingOutcomes.fail(s"expected a failure, got $other")
+    }
   }
 
   test("a participant that observes nothing keeps the original wording") {
