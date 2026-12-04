@@ -30,8 +30,8 @@ import com.salesforce.spearhead.evalon.model.Signals
 /**
  * Builds an [[Llm]] from a text reply, for tests that don't care about tool calls. Calls without
  * tools (the judge, event sources) get the text as is. For a simulated participant's turn the text
- * becomes its action: empty is silence, `[END]` calls `end_conversation`, anything else is sent to
- * the first conversation it may post in.
+ * becomes its action: empty is silence, `[END]` calls `end_conversation` (failing the call if it
+ * wasn't offered), anything else is sent to the first conversation it may post in.
  */
 object TestLlm:
   def apply(reply: (String, List[ChatMessage]) => CompletionStage[String]): Llm = request =>
@@ -48,6 +48,8 @@ object TestLlm:
         val trimmed = Option(text).map(_.trim).getOrElse("")
         if trimmed.isEmpty then LlmResponse("")
         else if trimmed == Signals.End then
+          if !request.tools.exists(_.name == "end_conversation") then
+            sys.error("end_conversation wasn't offered")
           LlmResponse("", List(LlmToolCall("end_conversation", Json.obj())))
         else
           val conversation = tool.inputSchema.hcursor

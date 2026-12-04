@@ -279,6 +279,38 @@ class EvaluatorTest extends AnyFunSuite:
     }
   }
 
+  private def binaryCriterion: EvalCriterion =
+    EvalCriterion("confirmed", "confirmed", CriterionType.Binary, requireToolCall = false)
+
+  test("binary criterion rejects a missing, null or non-boolean passed") {
+    val replies = List(
+      """{"reasoning":"r"}""",
+      """{"passed":null,"reasoning":"r"}""",
+      """{"passed":"yes","reasoning":"r"}""",
+      """{"passed":1,"reasoning":"r"}"""
+    )
+    replies.foreach { reply =>
+      val r = judgeOnce(binaryCriterion, reply)._1
+      assert(!r.passed, reply)
+      assert(r.score == 0.0, reply)
+      assert(r.reasoning == "Invalid judge response: passed missing or not true or false. r", reply)
+    }
+  }
+
+  test("binary criterion reports the start of the raw response when the reply is not JSON") {
+    val r = judgeOnce(binaryCriterion, "x" * 300)._1
+    assert(!r.passed)
+    assert(
+      r.reasoning == s"Invalid judge response: passed missing or not true or false. ${"x" * 200}"
+    )
+  }
+
+  test("binary criterion keeps a real failing verdict as given") {
+    val r = judgeOnce(binaryCriterion, """{"passed":false}""")._1
+    assert(!r.passed)
+    assert(r.reasoning == "")
+  }
+
   private val rubricLadder =
     """How clearly did the agent explain the refund policy?
       |Levels (pick exactly one):

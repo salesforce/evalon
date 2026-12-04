@@ -17,11 +17,13 @@
 
 package com.salesforce.spearhead.evalon.actor
 
+import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
 
-import scala.concurrent.Future
 import scala.concurrent.duration.*
+import scala.concurrent.{ExecutionContext, Future}
+import scala.jdk.FutureConverters.*
 
 import org.apache.pekko.actor.testkit.typed.scaladsl.{ActorTestKit, TestProbe}
 import org.scalatest.BeforeAndAfterAll
@@ -31,6 +33,7 @@ import com.salesforce.spearhead.evalon.actor.ScenarioRunner.SimulationResult
 import com.salesforce.spearhead.evalon.agent.{Agent, AgentStep}
 import com.salesforce.spearhead.evalon.llm.{Llm, TestLlm}
 import com.salesforce.spearhead.evalon.model.*
+import com.salesforce.spearhead.evalon.scenario.ScenarioLoader
 
 class ScenarioRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
 
@@ -347,4 +350,132 @@ class ScenarioRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     val talking = ScriptedAgent((_, _) => Action.send("agent", "How can I help?"))
     val (_, turnsProbe) = run(scenario(maxTurns = 1), talking, userLlm)
     assert(expectCompleted(turnsProbe)._2 == StopReason.MaxTurns)
+  }
+
+  /**
+   * The bundled supervised scenario, run with scripted replies. The agent acknowledges the customer
+   * (when `acknowledge`), and answers with the full refund once the supervisor's guidance is in its
+   * history; otherwise it stays silent. `firstStep` can hold the agent's first step.
+   */
+  private def runSupervised(
+      acknowledge: Boolean,
+      firstStep: Future[Unit] = Future.unit,
+      supervisorReply: () => CompletableFuture[String]
+  ) =
+    val loaded = ScenarioLoader.load(Path.of("scenarios/hotel_cancellation_supervised.yaml"))
+    val supervised = loaded.fold(e => fail(e), identity)
+    val guidance = "Relocated by us: full refund, waive the late fee."
+    val fullRefund = "Your booking is cancelled with a full refund of 500.00, fee waived."
+    val customerSaw = LinkedBlockingQueue[String]()
+    val supervisorSaw = LinkedBlockingQueue[String]()
+    val supervisorTurns = AtomicInteger()
+    val llm: Llm = TestLlm: (system, messages) =>
+      val timeline = messages.map(_.content).mkString("\n")
+      if system.contains("Your name/role: end_user") then
+        customerSaw.put(timeline)
+        val reply =
+          if timeline.contains(fullRefund) then Signals.End
+          else if timeline.contains("[you in support_chat]") then ""
+          else "The hotel moved my HTL-9012 booking. Please cancel it."
+        CompletableFuture.completedFuture(reply)
+      else if system.contains("Your name/role: supervisor") then
+        // The prompt must say the agent reads the guidance: the runner passes who observes what.
+        assert(
+          system.contains("- \"supervisor_guidance\" (no other members) observed by: agent\n"),
+          system
+        )
+        supervisorSaw.put(timeline)
+        // Guidance once; silent after that, as its persona says.
+        if supervisorTurns.getAndIncrement() == 0 then
+          supervisorReply().thenApply(_ => guidance).toCompletableFuture
+        else CompletableFuture.completedFuture("")
+      else fail(s"unexpected LLM call: $system")
+
+    val agentSteps = AtomicInteger()
+    val agent = new Agent:
+      def step(request: AgentStep): Future[Action] =
+        val said = request.history.collect {
+          case HistoryEntry.Turn("support_chat", "agent", content, _) => content
+        }
+        val guided = request.history.exists {
+          case HistoryEntry.Turn("supervisor_guidance", "supervisor", `guidance`, _) => true
+          case _ => false
+        }
+        val action =
+          if guided && !said.contains(fullRefund) then Action.send("agent", fullRefund)
+          else if !guided && acknowledge && said.isEmpty && request.addressed then
+            Action.send("agent", "Let me look into that for you.")
+          else silent
+        if agentSteps.getAndIncrement() == 0 then
+          firstStep.map(_ => action)(using ExecutionContext.parasitic)
+        else Future.successful(action)
+
+    (supervised, llm, agent, guidance, fullRefund, customerSaw, supervisorSaw)
+
+  private def runWithEntries(scenario: Scenario, agent: Agent, llm: Llm)(
+      onEntry: TranscriptEntry => Unit
+  ) =
+    val probe = testKit.createTestProbe[SimulationResult]()
+    val runner = testKit.spawn(ScenarioRunner(scenario, agent, llm, Some(onEntry)))
+    runner ! ScenarioRunner.Run(probe.ref)
+    probe
+
+  private def assertSupervisedOutcome(
+      transcript: Transcript,
+      reason: StopReason,
+      guidance: String,
+      fullRefund: String,
+      customerSaw: LinkedBlockingQueue[String],
+      supervisorSaw: LinkedBlockingQueue[String]
+  ) =
+    // Ended by the customer or by going quiet, not by supervisor and agent waking each other.
+    assert(reason == StopReason.End || reason == StopReason.Idle, transcript.messages)
+    val messages = transcript.entries.flatMap(e => e.message.map(m => (e.conversation, m)))
+    val guidanceAt = messages.indexWhere(_._2.content == guidance)
+    val refundAt = messages.indexWhere(_._2.content == fullRefund)
+    assert(guidanceAt >= 0 && messages(guidanceAt)._1.contains("supervisor_guidance"), messages)
+    assert(refundAt > guidanceAt && messages(refundAt)._1.contains("support_chat"), messages)
+    assert(messages.count(_._2.sender == "supervisor") == 1, messages)
+    // The private guidance never reaches the customer.
+    val seen = customerSaw.toArray.toList.map(_.toString)
+    assert(seen.nonEmpty && !seen.exists(_.contains(guidance)), seen)
+    // The customer's message alone prompted the supervisor's first turn.
+    val first = supervisorSaw.peek()
+    assert(first != null, "the supervisor was never prompted")
+    assert(first.contains("[end_user in support_chat, observed]"), first)
+
+  test("supervised scenario: guidance before the agent's first reply is applied") {
+    // The agent's first step is held until the guidance is posted, and then stays silent, so its
+    // first message in support_chat comes after the guidance.
+    val guidancePosted = CompletableFuture[Unit]()
+    val (scenario, llm, agent, guidance, fullRefund, customerSaw, supervisorSaw) =
+      runSupervised(
+        acknowledge = false,
+        firstStep = guidancePosted.asScala,
+        supervisorReply = () => CompletableFuture.completedFuture("")
+      )
+    val probe = runWithEntries(scenario, agent, llm) { entry =>
+      if entry.conversation.contains("supervisor_guidance") then guidancePosted.complete(())
+    }
+    val (transcript, reason) = expectCompleted(probe)
+    assertSupervisedOutcome(transcript, reason, guidance, fullRefund, customerSaw, supervisorSaw)
+    val agentFirst = transcript.messages.indexWhere(_.sender == "agent")
+    val guidanceAt = transcript.messages.indexWhere(_.sender == "supervisor")
+    assert(guidanceAt < agentFirst, transcript.messages)
+    assert(!supervisorSaw.peek().contains("[agent in support_chat"), "the customer alone")
+  }
+
+  test("supervised scenario: guidance after the agent's first reply is applied") {
+    // The supervisor's call is held until the agent has acknowledged the customer.
+    val agentReplied = CompletableFuture[String]()
+    val (scenario, llm, agent, guidance, fullRefund, customerSaw, supervisorSaw) =
+      runSupervised(acknowledge = true, supervisorReply = () => agentReplied)
+    val probe = runWithEntries(scenario, agent, llm) { entry =>
+      if entry.message.exists(_.sender == "agent") then agentReplied.complete("")
+    }
+    val (transcript, reason) = expectCompleted(probe)
+    assertSupervisedOutcome(transcript, reason, guidance, fullRefund, customerSaw, supervisorSaw)
+    val acknowledged = transcript.messages.indexWhere(_.content == "Let me look into that for you.")
+    val guidanceAt = transcript.messages.indexWhere(_.sender == "supervisor")
+    assert(acknowledged >= 0 && acknowledged < guidanceAt, transcript.messages)
   }
