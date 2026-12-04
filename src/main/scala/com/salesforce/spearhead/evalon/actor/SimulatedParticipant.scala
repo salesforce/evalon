@@ -458,8 +458,8 @@ object SimulatedParticipant:
     val send =
       LlmTool(
         SendMessage,
-        "Send a message in one of your conversations. Only that conversation's participants " +
-          "see it. Call it once per message; you may send to several conversations in one turn.",
+        // Who reads it is in the system prompt, which knows the conversation's observers.
+        "Send a message in one of your conversations. Call it once per message.",
         Json.obj(
           "type" -> "object".asJson,
           "properties" -> Json.obj(

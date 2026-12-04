@@ -526,6 +526,11 @@ class SimulatedParticipantTest extends AnyFunSuite with BeforeAndAfterAll:
       system
     )
     assert(!system.contains("what you write elsewhere"), system)
+    // Nor the tool: the agent reads the guidance, so it isn't only for the conversation's members.
+    val sendTool = turn.request.tools.find(_.name == "send_message").get
+    assert(
+      sendTool.description == "Send a message in one of your conversations. Call it once per message."
+    )
     assert(system.contains("reaches the participants of that conversation and anyone"), system)
     assert(system.contains("when something new appears in what you observe"), system)
 
