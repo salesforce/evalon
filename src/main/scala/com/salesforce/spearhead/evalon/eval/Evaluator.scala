@@ -161,20 +161,38 @@ $outputFormatPrompt"""
     val raw = parse(jsonStr).getOrElse(Json.obj())
     val c = raw.hcursor
     val reasoning = c.downField("reasoning").as[String].getOrElse("")
-    val (passed, score) = criterion.criterionType match
-      case CriterionType.Binary =>
-        val passed = c.downField("passed").as[Boolean].getOrElse(false)
-        (passed, if passed then 1.0 else 0.0)
-      case CriterionType.Rubric =>
-        return parseRubricResult(criterion, c, reasoning, Option(response).getOrElse(""))
-      case _ =>
-        return parseScoredResult(criterion, c, reasoning, Option(response).getOrElse(""))
-    CriterionResult(
-      criterion = criterion,
-      passed = passed,
-      reasoning = reasoning,
-      score = score
-    )
+    val reply = Option(response).getOrElse("")
+    criterion.criterionType match
+      case CriterionType.Binary => parseBinaryResult(criterion, c, reasoning, reply)
+      case CriterionType.Rubric => parseRubricResult(criterion, c, reasoning, reply)
+      case _ => parseScoredResult(criterion, c, reasoning, reply)
+
+  /**
+   * Binary `passed` is the judge's own verdict. One that isn't true or false, including a reply
+   * that isn't JSON, fails the criterion with an explicit reason, so it doesn't read as a verdict.
+   */
+  private def parseBinaryResult(
+      criterion: EvalCriterion,
+      c: HCursor,
+      reasoning: String,
+      response: String
+  ): CriterionResult =
+    c.downField("passed").as[Boolean].toOption match
+      case None =>
+        val detail = if !Text.isBlank(reasoning) then reasoning else response.take(200)
+        CriterionResult(
+          criterion = criterion,
+          passed = false,
+          reasoning = s"Invalid judge response: passed missing or not true or false. $detail".trim,
+          score = 0.0
+        )
+      case Some(passed) =>
+        CriterionResult(
+          criterion = criterion,
+          passed = passed,
+          reasoning = reasoning,
+          score = if passed then 1.0 else 0.0
+        )
 
   /**
    * Scored `passed` is `score >= passThreshold` when set, otherwise `score >= 1.0` (a perfect

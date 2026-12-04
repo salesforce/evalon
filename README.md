@@ -269,7 +269,7 @@ eval_criteria:
 
 A criterion may also be a plain string; that is treated as a binary check with `require_tool_call: false`.
 
-Judge JSON is per criterion: binary returns `{passed, reasoning}`; scored and rubric return `{score, reasoning}`. Binary `passed` comes from the judge. Scored `passed` is `score >= pass_threshold` when that field is set, or `score >= 1.0` when omitted (a perfect score). A scored score must be a finite number in [0, 1]; anything else fails the criterion with score 0 and a reason starting `Invalid judge response`. Rubric rules are below.
+Judge JSON is per criterion: binary returns `{passed, reasoning}`; scored and rubric return `{score, reasoning}`. Binary `passed` comes from the judge, and must be `true` or `false`: anything else, or a reply that isn't JSON, fails the criterion with a reason starting `Invalid judge response`. Scored `passed` is `score >= pass_threshold` when that field is set, or `score >= 1.0` when omitted (a perfect score). A scored score must be a finite number in [0, 1]; anything else fails the criterion with score 0 and a reason starting `Invalid judge response`. Rubric rules are below.
 
 A rubric's levels are written in its `description`, each with a name and a score. Scores can use any scale, such as 0 to 1 or 1 to 5, as long as `pass_threshold` uses the same one. The judge picks exactly one level and returns that level's score as written. Only if the levels have no scores does the judge choose a score from 0 to 1 itself, so set `pass_threshold` on that scale. For a rubric:
 
