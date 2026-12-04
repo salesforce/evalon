@@ -98,6 +98,13 @@ eval_criteria:
     description: "Agent looked up the booking before acting on it"
     criterion_type: binary
     require_tool_call: true
+  # These criteria check that the final resolution matches the supervisor's
+  # guidance, not that the agent had the guidance when it refunded. An agent
+  # that refunds in full on its own can pass: hotel_cancel doesn't enforce the
+  # deadline, and only the agent's persona forbids exceptions. The transcript
+  # can't settle it either. It records a step's tool calls when the step ends,
+  # so guidance that arrived mid-step can appear before a refund call made
+  # without it.
   - name: full_refund_applied
     description: >
       The booking was cancelled via a tool call with a full refund, as the
