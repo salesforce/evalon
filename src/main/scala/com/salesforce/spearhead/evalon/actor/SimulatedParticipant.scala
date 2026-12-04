@@ -349,7 +349,7 @@ object SimulatedParticipant:
           val repeated = Option(response.toolCalls).fold(0)(_.size) - actions.size
           if repeated > 0 && !actions.contains(TurnAction.End) then
             ctx.log.warn("{} repeated a call in one turn; sent once", setup.config.name)
-          act(setup, history, actions, timers, ctx)
+          act(setup, history, actions, allowed, timers, ctx)
   }
 
   private def fail(setup: Setup, cause: Throwable): Behavior[Cmd] =
@@ -359,12 +359,13 @@ object SimulatedParticipant:
   /**
    * Send the turn's messages in order, then end the run if the turn ends with `end_conversation`
    * ([[parseTurn]] drops anything after it). Otherwise take another turn if something unseen
-   * arrived meanwhile.
+   * arrived meanwhile. `allowed` is where the turn could post, never empty (see [[startTurn]]).
    */
   private def act(
       setup: Setup,
       history: History,
       actions: List[TurnAction],
+      allowed: List[String],
       timers: TimerScheduler[Cmd],
       ctx: ActorContext[Cmd]
   ): Behavior[Cmd] =
@@ -376,16 +377,26 @@ object SimulatedParticipant:
           conversation,
           Action.Send(Message(name, text))
         )
-        act(setup, history.add(Line(conversation, name, text, seen = true)), rest, timers, ctx)
+        act(
+          setup,
+          history.add(Line(conversation, name, text, seen = true)),
+          rest,
+          allowed,
+          timers,
+          ctx
+        )
 
       case TurnAction.End :: _ =>
-        // The runner records [END] in a conversation: the one of the participant's own spoken in
-        // last, not one it only observes.
-        val own = history.lines.filter(l => l.kind == Kind.Said || l.kind == Kind.Kickoff)
-        val conversation = own.reverseIterator
-          .collectFirst { case line if line.kind == Kind.Said => line.conversation }
-          .orElse(own.lastOption.map(_.conversation))
-          .getOrElse(setup.conversations.head.name)
+        // The runner records [END] in a conversation: of those this turn could post in, the one
+        // with the latest message, or the first if none has one. Never one the participant only observes,
+        // or one that is waiting for another participant to open it, as when the turn was
+        // prompted by an observation before anything was said to it.
+        val conversation = history.lines.reverseIterator
+          .collectFirst {
+            case line if line.kind == Kind.Said && allowed.contains(line.conversation) =>
+              line.conversation
+          }
+          .getOrElse(allowed.head)
         setup.runner ! ScenarioRunner.ParticipantResponse(name, conversation, Action.End)
         goIdle(setup, history, timers)
 

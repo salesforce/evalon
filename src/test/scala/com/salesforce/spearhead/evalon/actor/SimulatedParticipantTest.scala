@@ -639,6 +639,40 @@ class SimulatedParticipantTest extends AnyFunSuite with BeforeAndAfterAll:
     assert(ending.action == Action.End)
   }
 
+  test("end_conversation on a first, observed delivery ends in a conversation it may post in") {
+    // Nothing said yet in its own conversations, so the last one spoken in can't decide. The
+    // alphabetically first one waits for the manager to open it; only "desk" is open.
+    val llm = ControlledLlm()
+    val convs = Map(
+      "approvals" -> ConversationConfig(
+        "approvals",
+        List("supervisor", "manager"),
+        Some("manager")
+      ),
+      "desk" -> ConversationConfig("desk", List("supervisor", "agent")),
+      "support_chat" -> ConversationConfig("support_chat", List("end_user", "agent"))
+    )
+    val runner = testKit.createTestProbe[ScenarioRunner.Command]()
+    val supervisor = testKit.spawn(
+      SimulatedParticipant(
+        ParticipantConfig("supervisor"),
+        llm,
+        runner.ref,
+        convs,
+        Set("support_chat")
+      )
+    )
+    expectIdle(runner)
+
+    supervisor ! observed("end_user", "Thanks, that's all.")
+    val turn = llm.nextCall()
+    assert(turn.offered == List("desk"))
+    turn.reply(end)
+    val ending = expectResponse(runner)
+    assert(ending.conversation == "desk")
+    assert(ending.action == Action.End)
+  }
+
   test("a participant with no one to talk to isn't offered end_conversation") {
     // The supervisor's only conversation has no other member: ending would end the customer's chat.
     val llm = ControlledLlm()
