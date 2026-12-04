@@ -127,14 +127,19 @@ class SimulatedParticipantTest extends AnyFunSuite with BeforeAndAfterAll:
     "supervisor_guidance" -> ConversationConfig("supervisor_guidance", List("supervisor"))
   )
 
+  /** Who observes which conversation in [[supervised]]: as in the bundled scenario. */
+  private val supervisedObservers =
+    Map("support_chat" -> List("supervisor"), "supervisor_guidance" -> List("agent"))
+
   private def spawnSupervisor(
       llm: Llm,
       observes: Set[String] = Set("support_chat"),
       config: ParticipantConfig = ParticipantConfig("supervisor")
   ) =
     val runner = testKit.createTestProbe[ScenarioRunner.Command]()
-    val supervisor =
-      testKit.spawn(SimulatedParticipant(config, llm, runner.ref, supervised, observes))
+    val supervisor = testKit.spawn(
+      SimulatedParticipant(config, llm, runner.ref, supervised, observes, supervisedObservers)
+    )
     expectIdle(runner)
     (supervisor, runner)
 
@@ -515,7 +520,13 @@ class SimulatedParticipantTest extends AnyFunSuite with BeforeAndAfterAll:
     assert(system.contains("You also observe these conversations."), system)
     assert(system.contains("- \"support_chat\" between: end_user, agent"), system)
     assert(system.contains("you can't post there"), system)
-    assert(system.contains("- \"supervisor_guidance\" (no other members"), system)
+    // The agent reads the guidance: the prompt must not tell the supervisor otherwise.
+    assert(
+      system.contains("- \"supervisor_guidance\" (no other members) observed by: agent\n"),
+      system
+    )
+    assert(!system.contains("what you write elsewhere"), system)
+    assert(system.contains("reaches the participants of that conversation and anyone"), system)
     assert(system.contains("when something new appears in what you observe"), system)
 
     turn.reply(send("supervisor_guidance", "Waive the fee: the move was ours."))
@@ -656,6 +667,54 @@ class SimulatedParticipantTest extends AnyFunSuite with BeforeAndAfterAll:
       case _: ScenarioRunner.ParticipantFailed => FishingOutcomes.complete
       case other => FishingOutcomes.fail(s"expected a failure, got $other")
     }
+  }
+
+  test("observers of a conversation with other members stay unnamed") {
+    // A customer whose chat the agent observes isn't told an agent is watching.
+    val llm = ControlledLlm()
+    val runner = testKit.createTestProbe[ScenarioRunner.Command]()
+    val observers = Map("support_chat" -> List("agent"))
+    val rep = testKit.spawn(
+      SimulatedParticipant(
+        ParticipantConfig("rep"),
+        llm,
+        runner.ref,
+        conversations,
+        Set(),
+        observers
+      )
+    )
+    expectIdle(runner)
+
+    rep ! Participant.ReceiveMessage(Message("end_user", "Hi"), "support_chat")
+    val system = llm.nextCall().request.system
+    assert(system.contains("- \"support_chat\" with: end_user\n"), system)
+    assert(!system.contains("observ"), system)
+    assert(system.contains("A message reaches only the participants of that conversation"), system)
+  }
+
+  test("a conversation with no other members and no observers says so") {
+    // The supervised setup, but with no one observing the guidance.
+    val llm = ControlledLlm()
+    val runner = testKit.createTestProbe[ScenarioRunner.Command]()
+    val supervisor = testKit.spawn(
+      SimulatedParticipant(
+        ParticipantConfig("supervisor"),
+        llm,
+        runner.ref,
+        supervised,
+        Set("support_chat"),
+        Map("support_chat" -> List("supervisor"))
+      )
+    )
+    expectIdle(runner)
+
+    supervisor ! observed("end_user", "Hi")
+    val system = llm.nextCall().request.system
+    assert(
+      system.contains("- \"supervisor_guidance\" (no other members, and no one observes it)\n"),
+      system
+    )
   }
 
   test("a participant that observes nothing keeps the original wording") {

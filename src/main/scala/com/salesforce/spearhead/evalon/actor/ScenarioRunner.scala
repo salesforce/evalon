@@ -176,7 +176,8 @@ object ScenarioRunner:
               llm,
               ctx.self,
               conversations,
-              observing.getOrElse(name, Set.empty)
+              observing.getOrElse(name, Set.empty),
+              observersOf
             ),
             s"participant-$name"
           )

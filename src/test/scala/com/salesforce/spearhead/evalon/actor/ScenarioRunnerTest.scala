@@ -379,6 +379,11 @@ class ScenarioRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
           else "The hotel moved my HTL-9012 booking. Please cancel it."
         CompletableFuture.completedFuture(reply)
       else if system.contains("Your name/role: supervisor") then
+        // The prompt must say the agent reads the guidance: the runner passes who observes what.
+        assert(
+          system.contains("- \"supervisor_guidance\" (no other members) observed by: agent\n"),
+          system
+        )
         supervisorSaw.put(timeline)
         // Guidance once; silent after that, as its persona says.
         if supervisorTurns.getAndIncrement() == 0 then

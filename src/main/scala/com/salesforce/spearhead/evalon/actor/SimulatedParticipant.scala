@@ -57,9 +57,23 @@ object SimulatedParticipant:
       conversations: List[ConversationConfig],
       observed: List[ConversationConfig],
       observesEvents: Boolean,
+      observersOf: Map[String, List[String]],
       idleReporter: IdleReporter
   ):
     def observesAnything: Boolean = observed.nonEmpty || observesEvents
+
+    /**
+     * Who reads a conversation the participant is alone in: its observers. Only these are named in
+     * the prompt. Observers of a conversation with other members stay unnamed, so those members (a
+     * customer, say) aren't told someone is watching.
+     */
+    def readersOfSolo(conv: ConversationConfig): Option[List[String]] =
+      Option.when(conv.between.forall(_ == config.name))(
+        observersOf.getOrElse(conv.name, Nil).filter(_ != config.name)
+      )
+
+    /** Whether the participant posts in a conversation only its observers read. */
+    def postsToObservers: Boolean = conversations.exists(c => readersOfSolo(c).exists(_.nonEmpty))
 
     /**
      * Whether `end_conversation` is offered. It ends the whole run, so only a participant that is
@@ -131,14 +145,17 @@ object SimulatedParticipant:
    * `conversations` is the scenario's conversations by name; the participant keeps those it is in.
    * It is required: a participant with none has nowhere to post and would stay silent forever.
    * `observes` is what the participant observes: conversations it isn't in, and event sources. The
-   * runner delivers their traffic; this tells the model what it is reading.
+   * runner delivers their traffic; this tells the model what it is reading. `observersOf` maps a
+   * conversation to those who observe it without being in it; the prompt names them for a
+   * conversation the participant is alone in, since they are who reads what it writes there.
    */
   def apply(
       config: ParticipantConfig,
       llm: Llm,
       runner: ActorRef[ScenarioRunner.Command],
       conversations: Map[String, ConversationConfig],
-      observes: Set[String] = Set.empty
+      observes: Set[String] = Set.empty,
+      observersOf: Map[String, List[String]] = Map.empty
   ): Behavior[Cmd] =
     Behaviors.setup { _ =>
       val (mine, others) =
@@ -150,6 +167,7 @@ object SimulatedParticipant:
         mine,
         observed = others.filter(c => observes(c.name)),
         observesEvents = observes.exists(target => !conversations.contains(target)),
+        observersOf,
         IdleReporter(config.name, runner)
       )
       setup.idleReporter.reportIdle() // waits for a message before it speaks
@@ -490,9 +508,10 @@ object SimulatedParticipant:
     // turn offers one conversation, but the others are no less started.
     val conversationList = setup.conversations.map { conv =>
       val others = conv.between.filter(_ != config.name)
-      val members =
-        if others.isEmpty then " (no other members: only those who observe it read it)"
-        else s" with: ${others.mkString(", ")}"
+      val members = setup.readersOfSolo(conv) match
+        case Some(Nil) => " (no other members, and no one observes it)"
+        case Some(readers) => s" (no other members) observed by: ${readers.mkString(", ")}"
+        case None => s" with: ${others.mkString(", ")}"
       val notStarted = conv.initiatedBy match
         case Some(_) if started(conv.name) => ""
         case Some(initiator) if initiator == config.name => " (not started yet: you open it)"
@@ -509,7 +528,7 @@ object SimulatedParticipant:
           setup.observed.map(c => s"""- "${c.name}" between: ${c.between.mkString(", ")}""")
         s"""
 
-You also observe these conversations. You see their messages, but you can't post there, and their participants don't see you or what you write elsewhere:
+You also observe these conversations. You see their messages, but you can't post there:
 ${list.mkString("\n")}"""
     val observedTags = List(
       Option.when(setup.observed.nonEmpty)(
@@ -520,6 +539,13 @@ ${list.mkString("\n")}"""
       )
     ).flatten
     val tagsNote = if observedTags.isEmpty then "" else observedTags.mkString(" ", "; ", ".")
+    // Said only to a participant that posts to observers, as listed above: other prompts are
+    // unchanged.
+    val reaches =
+      if setup.postsToObservers then
+        "A message reaches the participants of that conversation and anyone listed as observing it, so write for them, not for participants of your other conversations."
+      else
+        "A message reaches only the participants of that conversation, so address them, not participants of your other conversations."
     val wakes =
       if setup.observesAnything then
         "when someone writes to you, or when something new appears in what you observe"
@@ -539,7 +565,7 @@ ${conversationList.mkString("\n")}$observedList
 
 You see all of them in one timeline, in order. Each line is tagged [sender in conversation]; your own lines are tagged [you in conversation], and lines marked (new) arrived since your last turn.$tagsNote
 
-To send a message, call $SendMessage with the conversation and the text. A message reaches only the participants of that conversation, so address them, not participants of your other conversations. You may call $SendMessage several times in one turn, for example to answer in one conversation and ask something in another. If nothing needs saying, call no tool: you stay silent, and get another turn $wakes. Text outside tool calls is never delivered.$ending"""
+To send a message, call $SendMessage with the conversation and the text. $reaches You may call $SendMessage several times in one turn, for example to answer in one conversation and ask something in another. If nothing needs saying, call no tool: you stay silent, and get another turn $wakes. Text outside tool calls is never delivered.$ending"""
 
     Text.present(config.template) match
       case Some(template) => s"$template\n\n$harness"
