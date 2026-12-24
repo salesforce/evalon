@@ -121,14 +121,14 @@ $contextText
 ## Transcript
 $transcriptText
 
-$criterionPrompt
+$criterionPrompt$toolSection
 Evaluate the agent's performance against this criterion. Use the ground truth data to verify factual correctness of the agent's responses.
 
 $outputFormatPrompt"""
 
       Future {
         llm.completeAsync("", List(ChatMessage.user(fullPrompt)))
-      }.flatten.map(parseCriterionResult(criterion, _))
+      }.flatten.map(parseCriterionResult(criterion, transcript, _))
     }
 
     judged.map { criterionResults =>
@@ -151,7 +151,11 @@ $outputFormatPrompt"""
       )
     }
 
-  private def parseCriterionResult(criterion: EvalCriterion, response: String): CriterionResult =
+  private def parseCriterionResult(
+      criterion: EvalCriterion,
+      transcript: Transcript,
+      response: String
+  ): CriterionResult =
     val text = Option(response).filter(_.nonEmpty).getOrElse("{}")
     // (?s) enables dotall mode so .* matches across newlines
     val jsonStr = """(?s)```(?:json)?\s*(.*?)\s*```""".r
@@ -163,9 +167,10 @@ $outputFormatPrompt"""
     val reasoning = c.downField("reasoning").as[String].getOrElse("")
     val reply = Option(response).getOrElse("")
     criterion.criterionType match
-      case CriterionType.Binary => parseBinaryResult(criterion, c, reasoning, reply)
-      case CriterionType.Rubric => parseRubricResult(criterion, c, reasoning, reply)
-      case _ => parseScoredResult(criterion, c, reasoning, reply)
+      case CriterionType.Binary =>
+        parseBinaryResult(criterion, transcript, c, reasoning, reply)
+      case CriterionType.Rubric => parseRubricResult(criterion, transcript, c, reasoning, reply)
+      case _ => parseScoredResult(criterion, transcript, c, reasoning, reply)
 
   /**
    * Binary `passed` is the judge's own verdict. One that isn't true or false, including a reply
@@ -173,6 +178,7 @@ $outputFormatPrompt"""
    */
   private def parseBinaryResult(
       criterion: EvalCriterion,
+      transcript: Transcript,
       c: HCursor,
       reasoning: String,
       response: String
@@ -187,11 +193,15 @@ $outputFormatPrompt"""
           score = 0.0
         )
       case Some(passed) =>
+        val enforced =
+          if criterion.requireToolCall && passed && !transcriptHasToolEvidence(transcript) then
+            false
+          else passed
         CriterionResult(
           criterion = criterion,
-          passed = passed,
+          passed = enforced,
           reasoning = reasoning,
-          score = if passed then 1.0 else 0.0
+          score = if enforced then 1.0 else 0.0
         )
 
   /**
@@ -200,6 +210,7 @@ $outputFormatPrompt"""
    */
   private def parseScoredResult(
       criterion: EvalCriterion,
+      transcript: Transcript,
       c: HCursor,
       reasoning: String,
       response: String
@@ -216,7 +227,11 @@ $outputFormatPrompt"""
           score = 0.0
         )
       case Some(s) =>
-        val passed = s >= criterion.passThreshold.getOrElse(1.0)
+        val thresholdPassed = s >= criterion.passThreshold.getOrElse(1.0)
+        val passed =
+          if criterion.requireToolCall && thresholdPassed && !transcriptHasToolEvidence(transcript)
+          then false
+          else thresholdPassed
         CriterionResult(criterion = criterion, passed = passed, reasoning = reasoning, score = s)
 
   /**
@@ -226,14 +241,17 @@ $outputFormatPrompt"""
    */
   private def parseRubricResult(
       criterion: EvalCriterion,
+      transcript: Transcript,
       c: HCursor,
       reasoning: String,
       response: String
   ): CriterionResult =
     // circe decodes a JSON null as NaN.
     val score = c.downField("score").as[Double].toOption.filter(_.isFinite)
+    val judgeFoundTool = c.downField("passed").as[Boolean].toOption.contains(true)
     val toolCallMissing =
-      criterion.requireToolCall && !c.downField("passed").as[Boolean].toOption.contains(true)
+      criterion.requireToolCall &&
+        !(judgeFoundTool && transcriptHasToolEvidence(transcript))
     (score, criterion.passThreshold) match
       case _ if Text.isBlank(criterion.description) =>
         CriterionResult(
@@ -272,6 +290,32 @@ $outputFormatPrompt"""
           reasoning = s"Rubric criterion has no passThreshold. $reasoning".trim,
           score = s
         )
+
+  /** Whether the transcript records any tool or action work the judge can verify. */
+  private def transcriptHasToolEvidence(transcript: Transcript): Boolean =
+    transcript.entries.exists { entry =>
+      entry.toolCall.isDefined || entry.toolResult.isDefined ||
+      entry.message.exists(m => m.trace.exists(traceHasToolEvidence))
+    }
+
+  private def traceHasToolEvidence(trace: Json): Boolean =
+    trace.fold(
+      jsonNull = false,
+      jsonBoolean = _ => false,
+      jsonNumber = _ => false,
+      jsonString = _ => false,
+      jsonArray = values => values.exists(traceHasToolEvidence),
+      jsonObject = obj =>
+        obj.toIterable.exists { case (name, value) =>
+          name match
+            case "tool_name" | "tool" | "tool_use_id" | "interaction" => !value.isNull
+            case "type" =>
+              value.asString.exists(t => t == "tool_use" || t == "tool_call" || t == "tool_result")
+            case "tool_calls" | "tool_interactions" | "actions" =>
+              value.asArray.exists(_.nonEmpty)
+            case _ => traceHasToolEvidence(value)
+        }
+    )
 
   private def formatTranscript(transcript: Transcript): String =
     transcript.entries

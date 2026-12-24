@@ -23,6 +23,8 @@ import scala.concurrent.Await
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.duration.*
 
+import io.circe.Json
+import io.circe.syntax.*
 import org.scalatest.funsuite.AnyFunSuite
 
 import com.salesforce.spearhead.evalon.llm.{ChatMessage, Llm, LlmRequest, LlmResponse, TestLlm}
@@ -65,9 +67,9 @@ class EvaluatorTest extends AnyFunSuite:
     val result = Await.result(Evaluator(llm).evaluate(scenario, Transcript()), 5.seconds)
     assert(result.scenarioName == "rebook")
     assert(result.summary == "rebooked; missed confirmation")
-    assert(result.criterionResults.head.passed)
+    assert(!result.criterionResults.head.passed)
     assert(!result.criterionResults(1).passed)
-    assert(math.abs(result.overallScore - (1.0 * 2.0 + 0.0 * 1.0) / 3.0) < 1e-9)
+    assert(math.abs(result.overallScore - (0.0 * 2.0 + 0.0 * 1.0) / 3.0) < 1e-9)
     assert(result.criterionResults.size == 2)
   }
 
@@ -334,7 +336,8 @@ class EvaluatorTest extends AnyFunSuite:
   private def judgeOnce(
       criterion: EvalCriterion,
       reply: String,
-      template: Option[String] = None
+      template: Option[String] = None,
+      transcript: Transcript = Transcript()
   ): (CriterionResult, String) =
     var captured: String = null
     val llm: Llm = TestLlm: (_, messages) =>
@@ -348,7 +351,7 @@ class EvaluatorTest extends AnyFunSuite:
       evalCriteria = List(criterion),
       evalPromptTemplate = template
     )
-    val result = Await.result(Evaluator(llm).evaluate(scenario, Transcript()), 5.seconds)
+    val result = Await.result(Evaluator(llm).evaluate(scenario, transcript), 5.seconds)
     (result.criterionResults.head, captured)
 
   private def rubricResult(reply: String, passThreshold: Option[Double] = Some(0.75)) =
@@ -417,8 +420,15 @@ class EvaluatorTest extends AnyFunSuite:
     assert(rubricResult("""{"passed":false,"score":0.75,"reasoning":"r"}""").passed)
   }
 
+  private def transcriptWithToolCall: Transcript =
+    Transcript().addToolCall(ToolCall("lookup_booking", Map.empty))
+
   private def toolCallRubricResult(reply: String, passThreshold: Option[Double] = Some(0.75)) =
-    judgeOnce(rubricCriterion(passThreshold, requireToolCall = true), reply)._1
+    judgeOnce(
+      rubricCriterion(passThreshold, requireToolCall = true),
+      reply,
+      transcript = transcriptWithToolCall
+    )._1
 
   test("rubric requiring a tool call fails unless passed is true, at any threshold") {
     for
@@ -522,4 +532,105 @@ class EvaluatorTest extends AnyFunSuite:
     assert(prompt.contains("This criterion is scored (0.0 to 1.0)."))
     assert(prompt.contains("not just \"the action is missing\"\n\n# Response Format"))
     assert(prompt.contains("- score: number from 0 to 1\n- reasoning: string (brief explanation)"))
+  }
+
+  private val toolRequirementSnippet =
+    "This criterion REQUIRES a tool/action invocation"
+
+  private val toolRequirementBlock =
+    """This criterion REQUIRES a tool/action invocation. To pass:
+   - The transcript MUST show evidence of the expected action in the turn trace
+   - Look for tool calls, function invocations, or action records in the trace
+   - If no matching action appears in trace, the criterion does NOT pass — but write the gap per the reasoning above (why it was not called), not just "the action is missing"
+"""
+
+  private def binaryWithToolCall(description: String = "Agent looked up the booking") =
+    EvalCriterion(
+      name = "lookup",
+      description = description,
+      criterionType = CriterionType.Binary,
+      requireToolCall = true
+    )
+
+  test("default judge prompt includes the tool requirement when require_tool_call is true") {
+    val reply = """{"passed":true,"reasoning":"ok"}"""
+    List(CriterionType.Binary, CriterionType.Scored).foreach { ctype =>
+      val criterion =
+        ctype match
+          case CriterionType.Binary => binaryWithToolCall()
+          case _ =>
+            EvalCriterion("tone", "tone", CriterionType.Scored, requireToolCall = true)
+      val (_, withoutFlag) =
+        judgeOnce(criterion.copy(requireToolCall = false), reply, template = None)
+      val (_, withFlag) = judgeOnce(criterion, reply, template = None)
+      assert(!withoutFlag.contains(toolRequirementSnippet), ctype)
+      assert(withFlag.contains(toolRequirementSnippet), ctype)
+      assert(withFlag.startsWith("You are an expert evaluator"), ctype)
+    }
+  }
+
+  test("custom judge prompt differs only by the tool section when require_tool_call toggles") {
+    val criterion = binaryWithToolCall()
+    val reply = """{"passed":true,"reasoning":"ok"}"""
+    val (_, customOff) =
+      judgeOnce(criterion.copy(requireToolCall = false), reply, Some("Judge the transcript."))
+    val (_, customOn) = judgeOnce(criterion, reply, Some("Judge the transcript."))
+    assert(customOn.replace(toolRequirementBlock + "\n", "") == customOff)
+  }
+
+  test("binary criterion requiring a tool call fails without transcript evidence") {
+    val r = judgeOnce(binaryWithToolCall(), """{"passed":true,"reasoning":"Claims a lookup."}""")._1
+    assert(!r.passed)
+    assert(r.reasoning == "Claims a lookup.")
+    assert(r.score == 0.0)
+  }
+
+  test("scored criterion requiring a tool call fails without transcript evidence") {
+    val scored =
+      EvalCriterion(
+        name = "quality",
+        description = "quality",
+        criterionType = CriterionType.Scored,
+        requireToolCall = true,
+        passThreshold = Some(0.5)
+      )
+    val r = judgeOnce(scored, """{"score":0.9,"reasoning":"Strong"}""")._1
+    assert(!r.passed)
+    assert(r.score == 0.9)
+  }
+
+  test("required tool call passes with recorded tool interactions") {
+    val transcript = Transcript().addToolCall(ToolCall("lookup_booking", Map.empty))
+    val r =
+      judgeOnce(
+        binaryWithToolCall(),
+        """{"passed":true,"reasoning":"Found it."}""",
+        transcript = transcript
+      )._1
+    assert(r.passed)
+  }
+
+  test("required tool call passes when action evidence is only in a message trace") {
+    val trace = Json.obj("actions" -> List(Json.obj("tool_name" -> "lookup_booking".asJson)).asJson)
+    val transcript =
+      Transcript().addMessage("agent", "Done.", trace = Some(trace))
+    val r =
+      judgeOnce(
+        binaryWithToolCall(),
+        """{"passed":true,"reasoning":"Found it."}""",
+        transcript = transcript
+      )._1
+    assert(r.passed)
+  }
+
+  test(
+    "rubric requiring a tool call fails when the judge affirms but the transcript has no evidence"
+  ) {
+    val r =
+      judgeOnce(
+        rubricCriterion(requireToolCall = true),
+        """{"passed":true,"score":0.75,"reasoning":"Claims lookup."}"""
+      )._1
+    assert(!r.passed)
+    assert(r.reasoning == "Claims lookup.")
   }
