@@ -762,6 +762,115 @@ class EvalonRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     }
   }
 
+  test("malformed scenario fields are rejected at load instead of using defaults") {
+    // Each case matched #50: present but wrong type or not an allowed enum value.
+    def baseYaml(
+        agentType: String = "evaluated",
+        agentFields: String = "",
+        topLevel: String = "",
+        between: String = "[end_user, agent]",
+        initiatedBy: String = "end_user"
+    ) = s"""
+      |name: malformed-scenario
+      |description: d
+      |$topLevel
+      |participants:
+      |  end_user:
+      |    type: simulated
+      |  agent:
+      |    type: $agentType
+      |$agentFields
+      |conversations:
+      |  - name: chat
+      |    between: $between
+      |    initiated_by: $initiatedBy
+      |$criteriaYaml"""
+
+    def criterionYaml(extra: String) = s"""
+      |name: malformed-criterion
+      |description: d
+      |participants:
+      |  end_user:
+      |    type: simulated
+      |  agent:
+      |    type: evaluated
+      |conversations:
+      |  - name: chat
+      |    between: [end_user, agent]
+      |    initiated_by: end_user
+      |eval_criteria:
+      |  - name: c1
+      |    description: checks something
+      |$extra"""
+
+    List(
+      (
+        "type",
+        loadYaml(baseYaml(agentType = "evalauted")),
+        List("agent", "`type`", "evaluated", "simulated", "custom")
+      ),
+      (
+        "response_speed typo",
+        loadYaml(baseYaml(agentFields = "    response_speed: fsat")),
+        List("agent", "`response_speed`", "fast", "medium", "slow")
+      ),
+      (
+        "response_speed list",
+        loadYaml(baseYaml(agentFields = "    response_speed: [fast]")),
+        List("agent", "`response_speed`")
+      ),
+      (
+        "max_turns string",
+        loadYaml(baseYaml(topLevel = "max_turns: ten")),
+        List("`max_turns`")
+      ),
+      (
+        "max_turns float",
+        loadYaml(baseYaml(topLevel = "max_turns: 2.5")),
+        List("`max_turns`")
+      ),
+      (
+        "eval_prompt_template list",
+        loadYaml(baseYaml(topLevel = "eval_prompt_template: [x]")),
+        List("`eval_prompt_template`")
+      ),
+      (
+        "initiated_by list",
+        loadYaml(baseYaml(initiatedBy = "[end_user]")),
+        List("chat", "`initiated_by`")
+      ),
+      (
+        "between string",
+        loadYaml(baseYaml(between = "end_user")),
+        List("chat", "`between`", "list")
+      ),
+      (
+        "weight",
+        loadYaml(criterionYaml("    weight: heavy")),
+        List("criterion 1", "`weight`")
+      ),
+      (
+        "pass_threshold",
+        loadYaml(criterionYaml("    pass_threshold: high")),
+        List("criterion 1", "`pass_threshold`")
+      ),
+      (
+        "require_tool_call",
+        loadYaml(criterionYaml("    require_tool_call: yes-please")),
+        List("criterion 1", "`require_tool_call`", "boolean")
+      )
+    ).foreach { (label, result, parts) =>
+      assert(result.isLeft, s"$label should fail at load, got $result")
+      val error = result.swap.toOption.get
+      parts.foreach(part => assert(error.contains(part), s"$label: expected '$part' in: $error"))
+    }
+
+    // Absent fields still use defaults (not an error).
+    assert(loadYaml(baseYaml()).isRight)
+    val withDefaults = loadYaml(baseYaml(topLevel = "max_turns: 10"))
+    assert(withDefaults.map(_.maxTurns) == Right(10))
+  }
+
   test("a scenario with no evaluated participant is rejected at load") {
     val result = loadYaml("""
       |name: no-evaluated

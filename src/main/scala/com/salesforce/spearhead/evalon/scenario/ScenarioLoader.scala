@@ -294,8 +294,13 @@ object ScenarioLoader:
       eventSources <- decodeEventSources(c.downField("event_sources"))
       context = c.downField("context").focus.getOrElse(Json.obj())
       evalCriteria <- decodeEvalCriteria(c.downField("eval_criteria"))
-      evalPromptTemplate = c.downField("eval_prompt_template").as[String].toOption
-      maxTurns = c.downField("max_turns").as[Int].getOrElse(20)
+      evalPromptTemplate <- optionalTextField(
+        c,
+        "eval_prompt_template",
+        "Scenario",
+        proseHint("eval_prompt_template")
+      )
+      maxTurns <- decodeMaxTurns(c)
     yield Scenario(
       name = name,
       description = description,
@@ -316,18 +321,9 @@ object ScenarioLoader:
         json.as[Map[String, Json]].left.map(_.getMessage).flatMap { map =>
           val results = map.map { (name, pJson) =>
             val c = pJson.hcursor
-            val typeStr = c.downField("type").as[String].getOrElse("simulated")
-            val pType = typeStr match
-              case "evaluated" => ParticipantType.Evaluated
-              case "custom" => ParticipantType.Custom
-              case _ => ParticipantType.Simulated
-            val responseSpeed = c.downField("response_speed").as[String].toOption.flatMap {
-              case "fast" => Some(ResponseSpeed.Fast)
-              case "medium" => Some(ResponseSpeed.Medium)
-              case "slow" => Some(ResponseSpeed.Slow)
-              case _ => None
-            }
             for
+              participantType <- decodeParticipantType(c, name)
+              responseSpeed <- decodeResponseSpeed(c, name)
               persona <- optionalText(c, name, "persona", proseHint("persona"))
               goal <- optionalText(c, name, "goal", proseHint("goal"))
               template <- optionalText(c, name, "template", proseHint("template"))
@@ -339,7 +335,7 @@ object ScenarioLoader:
               )
             yield name -> ParticipantConfig(
               name = name,
-              participantType = pType,
+              participantType = participantType,
               persona = persona.getOrElse(""),
               goal = goal.getOrElse(""),
               template = template,
@@ -371,6 +367,14 @@ object ScenarioLoader:
       field: String,
       hint: String
   ): Either[String, Option[String]] =
+    optionalTextField(c, field, s"Participant $participant", hint)
+
+  private def optionalTextField(
+      c: HCursor,
+      field: String,
+      where: String,
+      hint: String
+  ): Either[String, Option[String]] =
     c.downField(field).focus match
       case None => Right(None)
       case Some(json) if json.isNull => Right(None)
@@ -379,27 +383,121 @@ object ScenarioLoader:
         // object (an endpoint with headers, say) can hold a credential.
         json.asString
           .map(text => Option.unless(Text.isBlank(text))(text))
-          .toRight(
-            s"Participant $participant's `$field` must be text, got ${json.name.toLowerCase}. $hint"
-          )
+          .toRight(s"$where's `$field` must be text, got ${json.name.toLowerCase}. $hint")
 
   private def proseHint(field: String) =
     s"For several lines, use a block scalar (`$field: |`)."
+
+  private def decodeParticipantType(
+      c: HCursor,
+      participant: String
+  ): Either[String, ParticipantType] =
+    c.downField("type").focus match
+      case None => Right(ParticipantType.Simulated)
+      case Some(json) if json.isNull => Right(ParticipantType.Simulated)
+      case Some(json) =>
+        json.asString match
+          case None =>
+            Left(
+              s"Participant $participant's `type` must be text, got ${json.name.toLowerCase}. " +
+                "Write `evaluated`, `simulated`, or `custom`."
+            )
+          case Some(s) =>
+            s match
+              case "evaluated" => Right(ParticipantType.Evaluated)
+              case "custom" => Right(ParticipantType.Custom)
+              case "simulated" => Right(ParticipantType.Simulated)
+              case _ =>
+                Left(
+                  s"Participant $participant's `type` must be one of evaluated, simulated, or custom."
+                )
+
+  private def decodeResponseSpeed(
+      c: HCursor,
+      participant: String
+  ): Either[String, Option[ResponseSpeed]] =
+    c.downField("response_speed").focus match
+      case None => Right(None)
+      case Some(json) if json.isNull => Right(None)
+      case Some(json) =>
+        json.asString match
+          case None =>
+            Left(
+              s"Participant $participant's `response_speed` must be text, got ${json.name.toLowerCase}. " +
+                "Write `fast`, `medium`, or `slow`."
+            )
+          case Some(s) =>
+            s match
+              case "fast" => Right(Some(ResponseSpeed.Fast))
+              case "medium" => Right(Some(ResponseSpeed.Medium))
+              case "slow" => Right(Some(ResponseSpeed.Slow))
+              case _ =>
+                Left(
+                  s"Participant $participant's `response_speed` must be one of fast, medium, or slow."
+                )
+
+  private def decodeMaxTurns(c: HCursor): Either[String, Int] =
+    c.downField("max_turns").focus match
+      case None => Right(20)
+      case Some(json) if json.isNull => Right(20)
+      case Some(json) =>
+        json
+          .as[Int]
+          .left
+          .map(_ => s"Scenario's `max_turns` must be an integer, got ${json.name.toLowerCase}.")
 
   private def decodeConversations(cursor: ACursor): Either[String, List[ConversationConfig]] =
     cursor.focus match
       case None => Right(Nil)
       case Some(json) =>
-        json.as[List[Json]].left.map(_.getMessage).map { list =>
-          list.map { j =>
-            val c = j.hcursor
-            ConversationConfig(
-              name = c.downField("name").as[String].getOrElse(""),
-              between = c.downField("between").as[List[String]].getOrElse(Nil),
-              initiatedBy = c.downField("initiated_by").as[String].toOption
-            )
-          }
+        json.as[List[Json]].left.map(_.getMessage).flatMap { list =>
+          list.zipWithIndex
+            .foldLeft(Right(Nil): Either[String, List[ConversationConfig]]) { case (acc, (j, i)) =>
+              acc.flatMap(convs => decodeConversation(j.hcursor, i + 1).map(convs :+ _))
+            }
         }
+
+  private def conversationLabel(c: HCursor, index: Int): String =
+    c.downField("name").as[String].toOption.filterNot(Text.isBlank) match
+      case Some(name) => s"conversation $name"
+      case None => s"conversation $index"
+
+  private def decodeConversation(c: HCursor, index: Int): Either[String, ConversationConfig] =
+    val label = conversationLabel(c, index)
+    for
+      between <- decodeBetween(c, label)
+      initiatedBy <- optionalConversationField(c, label, "initiated_by")
+    yield ConversationConfig(
+      name = c.downField("name").as[String].getOrElse(""),
+      between = between,
+      initiatedBy = initiatedBy
+    )
+
+  private def decodeBetween(c: HCursor, label: String): Either[String, List[String]] =
+    c.downField("between").focus match
+      case None => Right(Nil)
+      case Some(json) if json.isNull => Right(Nil)
+      case Some(json) =>
+        json
+          .as[List[String]]
+          .left
+          .map(_ =>
+            s"$label's `between` must be a list, got ${json.name.toLowerCase}. " +
+              "Write members as `between: [end_user, agent]`."
+          )
+
+  private def optionalConversationField(
+      c: HCursor,
+      label: String,
+      field: String
+  ): Either[String, Option[String]] =
+    c.downField(field).focus match
+      case None => Right(None)
+      case Some(json) if json.isNull => Right(None)
+      case Some(json) =>
+        json.asString
+          .map(Option(_))
+          .toRight(s"$label's `$field` must be text, got ${json.name.toLowerCase}.")
 
   private def decodeObservations(cursor: ACursor): Either[String, List[ObservationConfig]] =
     cursor.focus match
@@ -462,12 +560,15 @@ object ScenarioLoader:
       case None => Right(Nil)
       case Some(json) =>
         json.as[List[Json]].left.map(_.getMessage).flatMap { list =>
-          list.foldLeft(Right(Nil): Either[String, List[EvalCriterion]]) { (acc, j) =>
-            acc.flatMap(cs => decodeEvalCriterion(j).map(cs :+ _))
+          list.zipWithIndex.foldLeft(Right(Nil): Either[String, List[EvalCriterion]]) {
+            case (acc, (j, i)) =>
+              acc.flatMap(cs => decodeEvalCriterion(j, i + 1).map(cs :+ _))
           }
         }
 
-  private def decodeEvalCriterion(json: Json): Either[String, EvalCriterion] =
+  private def criterionLabel(c: HCursor, index: Int): String = s"criterion $index"
+
+  private def decodeEvalCriterion(json: Json, index: Int): Either[String, EvalCriterion] =
     json.asString match
       case Some(desc) =>
         Right(
@@ -480,15 +581,61 @@ object ScenarioLoader:
         )
       case None =>
         val c = json.hcursor
-        for criterionType <- decodeCriterionType(c)
+        val label = criterionLabel(c, index)
+        for
+          criterionType <- decodeCriterionType(c)
+          requireToolCall <- decodeOptionalBoolean(c, label, "require_tool_call", default = false)
+          passThreshold <- decodeOptionalDouble(c, label, "pass_threshold")
+          weight <- decodeWeight(c, label)
         yield EvalCriterion(
           name = c.downField("name").as[String].toOption.getOrElse(""),
           description = c.downField("description").as[String].toOption.getOrElse(""),
           criterionType = criterionType,
-          requireToolCall = c.downField("require_tool_call").as[Boolean].toOption.getOrElse(false),
-          passThreshold = c.downField("pass_threshold").as[Double].toOption,
-          weight = c.downField("weight").as[Double].toOption.getOrElse(1.0)
+          requireToolCall = requireToolCall,
+          passThreshold = passThreshold,
+          weight = weight
         )
+
+  private def decodeOptionalBoolean(
+      c: HCursor,
+      label: String,
+      field: String,
+      default: Boolean
+  ): Either[String, Boolean] =
+    c.downField(field).focus match
+      case None => Right(default)
+      case Some(json) if json.isNull => Right(default)
+      case Some(json) =>
+        json
+          .as[Boolean]
+          .left
+          .map(_ => s"$label's `$field` must be boolean, got ${json.name.toLowerCase}.")
+
+  private def decodeOptionalDouble(
+      c: HCursor,
+      label: String,
+      field: String
+  ): Either[String, Option[Double]] =
+    c.downField(field).focus match
+      case None => Right(None)
+      case Some(json) if json.isNull => Right(None)
+      case Some(json) =>
+        json.as[Double].toOption match
+          case Some(value) => Right(Some(value))
+          case None =>
+            Left(s"$label's `$field` must be a number, got ${json.name.toLowerCase}.")
+
+  private def decodeWeight(c: HCursor, label: String): Either[String, Double] =
+    c.downField("weight").focus match
+      case None => Right(1.0)
+      case Some(json) if json.isNull => Right(1.0)
+      case Some(json) =>
+        json
+          .as[Double]
+          .toOption
+          .toRight(
+            s"$label's `weight` must be a number, got ${json.name.toLowerCase}."
+          )
 
   private def decodeCriterionType(c: HCursor): Either[String, CriterionType] =
     c.downField("criterion_type").as[String].toOption match
