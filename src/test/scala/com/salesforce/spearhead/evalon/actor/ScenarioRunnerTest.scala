@@ -250,6 +250,32 @@ class ScenarioRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     assert(!transcript.entries.exists(_.event.exists(_.name == "refund_issued")))
   }
 
+  test("a malformed event source reply fails the run without delivering partial events") {
+    val llm: Llm = TestLlm: (system, _) =>
+      if system.contains("simulated event source") then
+        CompletableFuture.completedFuture(
+          """[{"name":"case_update","data":{"status":"open"}},{"name":"case_update"}]"""
+        )
+      else CompletableFuture.completedFuture("I need help.")
+    val source = EventSourceConfig(
+      "case_events",
+      "simulated",
+      "a case system",
+      emits = List(EventEmitConfig("case_update", Map("status" -> "string")))
+    )
+    val agent = ScriptedAgent((_, _) => silent)
+    val (_, probe) = run(scenario(eventSources = List(source)), agent, llm)
+
+    probe.expectMessageType[SimulationResult.Failed](5.seconds) match
+      case SimulationResult.Failed(transcript, cause, participant) =>
+        assert(participant == "case_events")
+        assert(cause.isInstanceOf[IllegalArgumentException])
+        assert(cause.getMessage.contains("case_events"))
+        assert(cause.getMessage.contains("1"))
+        assert(cause.getMessage.contains("data"))
+        assert(!transcript.entries.exists(_.event.exists(_.name == "case_update")))
+  }
+
   test("a runner for two conversations with the same name is rejected when built") {
     // Routing is by name, so the two "chat"s would merge: the customer's message to the agent
     // would also reach the supervisor and the helper, who share no conversation with the customer.

@@ -17,6 +17,7 @@
 
 package com.salesforce.spearhead.evalon.actor
 
+import scala.util.control.NonFatal
 import scala.util.{Failure, Success}
 
 import io.circe.*
@@ -73,6 +74,60 @@ Format: [{"name": "event_type", "data": {"key": "value"}}]
 
 Only emit events when clearly warranted by observed activity. Do not emit events proactively without cause."""
 
+  /**
+   * Decode a simulated event source's LLM reply. A blank reply, malformed JSON, a non-array top
+   * level, or any invalid entry fails fast with the source name and a decoding reason.
+   */
+  def decodeEmissions(sourceName: String, text: String): List[Event] =
+    val trimmed = Option(text).fold("")(_.trim)
+    if trimmed.isEmpty then
+      throw IllegalArgumentException(s"Event source '$sourceName': reply is blank")
+
+    val json = parse(trimmed).fold(
+      err =>
+        throw IllegalArgumentException(
+          s"Event source '$sourceName': malformed JSON: ${err.message}"
+        ),
+      identity
+    )
+
+    if !json.isArray then
+      throw IllegalArgumentException(s"Event source '$sourceName': expected top-level JSON array")
+
+    json.asArray.get.zipWithIndex.map { case (entry, index) =>
+      decodeEventEntry(sourceName, index, entry)
+    }.toList
+
+  private def decodeEventEntry(sourceName: String, index: Int, entry: Json): Event =
+    if !entry.isObject then
+      throw IllegalArgumentException(
+        s"Event source '$sourceName': entry $index must be a JSON object"
+      )
+    val c = entry.hcursor
+    val name =
+      c.downField("name").as[String] match
+        case Right(n) => n
+        case Left(_) if c.downField("name").failed =>
+          throw IllegalArgumentException(
+            s"Event source '$sourceName': entry $index is missing string field 'name'"
+          )
+        case Left(err) =>
+          throw IllegalArgumentException(
+            s"Event source '$sourceName': entry $index has invalid 'name': ${err.message}"
+          )
+    val data =
+      c.downField("data").as[Map[String, Json]] match
+        case Right(d) => d
+        case Left(_) if c.downField("data").failed =>
+          throw IllegalArgumentException(
+            s"Event source '$sourceName': entry $index is missing object field 'data'"
+          )
+        case Left(err) =>
+          throw IllegalArgumentException(
+            s"Event source '$sourceName': entry $index has invalid 'data': ${err.message}"
+          )
+    Event(name, data)
+
   private def simulated(
       config: EventSourceConfig,
       llm: Llm,
@@ -112,14 +167,8 @@ Only emit events when clearly warranted by observed activity. Do not emit events
           val userPrompt = s"Activity so far:\n$activityLog\n\nShould any events be emitted?"
           context.pipeToSelf(llm.completeAsync(systemPrompt, List(ChatMessage.user(userPrompt)))) {
             case Success(response) =>
-              val text = Option(response).filter(_.nonEmpty).getOrElse("[]")
-              val events = parse(text).flatMap(_.as[List[Json]]).getOrElse(Nil).flatMap { j =>
-                for
-                  name <- j.hcursor.downField("name").as[String].toOption
-                  data <- j.hcursor.downField("data").as[Map[String, Json]].toOption
-                yield Event(name, data)
-              }
-              EmissionResult(events)
+              try EmissionResult(decodeEmissions(config.name, Option(response).getOrElse("")))
+              catch case NonFatal(e) => EmissionFailed(e)
             case Failure(e) =>
               EmissionFailed(e)
           }
