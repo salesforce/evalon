@@ -19,7 +19,7 @@ package com.salesforce.spearhead.evalon.actor
 
 import io.circe.syntax.*
 import org.apache.pekko.actor.typed.scaladsl.{ActorContext, Behaviors}
-import org.apache.pekko.actor.typed.{ActorRef, Behavior}
+import org.apache.pekko.actor.typed.{ActorRef, Behavior, Terminated}
 
 import com.salesforce.spearhead.evalon.agent.Agent
 import com.salesforce.spearhead.evalon.llm.Llm
@@ -256,13 +256,14 @@ object ScenarioRunner:
               message = Some(Message(participant, Signals.End))
             )
           )
-          complete(finalState, StopReason.End)
+          complete(ctx, finalState, StopReason.End)
 
         case send: Action.Send =>
           val newState = processSendAction(state, send, conversation)
           // Check message limit per conversation
           val count = newState.messageCounts.getOrElse(conversation, 0)
-          if count >= newState.scenario.maxTurns * 2 then complete(newState, StopReason.MaxTurns)
+          if count >= newState.scenario.maxTurns * 2 then
+            complete(ctx, newState, StopReason.MaxTurns)
           else running(newState)
 
     case (ctx, EventSourceEmission(sourceName, emitted)) =>
@@ -305,9 +306,45 @@ object ScenarioRunner:
       Behaviors.same
   }
 
-  private def complete(state: RunState, reason: StopReason): Behavior[Command] =
+  private def complete(
+      ctx: ActorContext[Command],
+      state: RunState,
+      reason: StopReason
+  ): Behavior[Command] =
     state.replyTo ! SimulationResult.Completed(state.transcript, reason)
-    Behaviors.stopped
+    val children: Set[ActorRef[?]] =
+      state.participants.values.map((ref: ActorRef[?]) => ref).toSet ++
+        state.eventSources.values.map((ref: ActorRef[?]) => ref).toSet
+    children.foreach { ref =>
+      ctx.watch(ref)
+      ctx.stop(ref)
+    }
+    if children.isEmpty then Behaviors.stopped
+    else completed(children)
+
+  /** After a normal completion, absorb late participant/source messages while children stop. */
+  private def completed(waiting: Set[ActorRef[?]]): Behavior[Command] =
+    Behaviors
+      .receive[Command] { (ctx, msg) =>
+        msg match
+          case msg @ (_: Idle | _: ParticipantResponse | _: EventSourceEmission) =>
+            ctx.log.debug("Ignoring late message after run completed: {}", msg)
+            Behaviors.same
+          case msg: ParticipantFailed =>
+            ctx.log.debug("Ignoring ParticipantFailed after run completed: {}", msg)
+            Behaviors.same
+          case msg: Run =>
+            ctx.log.warn("Run received after completion, ignoring: {}", msg)
+            Behaviors.same
+      }
+      .receiveSignal { (_, signal) =>
+        signal match
+          case Terminated(ref) =>
+            val next = waiting - ref
+            if next.isEmpty then Behaviors.stopped
+            else completed(next)
+          case _ => Behaviors.same
+      }
 
   /**
    * If every participant and event source has reported handling everything delivered to it, nobody
@@ -333,7 +370,7 @@ object ScenarioRunner:
           )
         case _ =>
           ctx.log.info("Run is still idle after all_waiting; completing")
-          complete(state, StopReason.Idle)
+          complete(ctx, state, StopReason.Idle)
 
   /**
    * Whether every named actor's last report matches what was delivered to it. An actor that has

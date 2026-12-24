@@ -25,7 +25,9 @@ import scala.concurrent.duration.*
 import scala.concurrent.{ExecutionContext, Future}
 import scala.jdk.FutureConverters.*
 
+import org.apache.pekko.actor.DeadLetter
 import org.apache.pekko.actor.testkit.typed.scaladsl.{ActorTestKit, TestProbe}
+import org.apache.pekko.testkit.TestProbe as ClassicTestProbe
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -175,6 +177,30 @@ class ScenarioRunnerTest extends AnyFunSuite with BeforeAndAfterAll:
     assert(agent.steps.isEmpty, "no all_waiting while the user is still working")
     pending.complete(Signals.End)
     assert(expectCompleted(probe)._2 == StopReason.End)
+  }
+
+  test("a normal End does not dead-letter the participant's late Idle") {
+    // After End the simulated user reports idle; that message must not hit a stopped runner.
+    given classic: org.apache.pekko.actor.ActorSystem = testKit.system.classicSystem
+    val deadLetters = ClassicTestProbe()
+    classic.eventStream.subscribe(deadLetters.ref, classOf[DeadLetter])
+
+    val endLlm: Llm = TestLlm((_, _) => CompletableFuture.completedFuture(Signals.End))
+    val agent = ScriptedAgent((_, _) => silent)
+    val (_, probe) = run(scenario(), agent, endLlm)
+
+    assert(expectCompleted(probe)._2 == StopReason.End)
+
+    val lateIdleDeadLetters =
+      deadLetters
+        .receiveWhile(1.second) { case d: DeadLetter => d }
+        .filter(
+          _.message.isInstanceOf[ScenarioRunner.Idle]
+        )
+    assert(
+      lateIdleDeadLetters.isEmpty,
+      s"expected no Idle dead letters, got: ${lateIdleDeadLetters.mkString(", ")}"
+    )
   }
 
   test("an event source with an LLM call in flight keeps the run going") {
